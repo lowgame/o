@@ -19,6 +19,10 @@ cp ".build/release/o" "$APP_BUNDLE/Contents/MacOS/o"
 # Copy Info.plist
 cp "Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
+# Copy AppIcon
+cp "Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+cp "Resources/AppIcon.png" "$APP_BUNDLE/Contents/Resources/AppIcon.png"
+
 echo "=== [3/3] İmzalanıyor: Ad-hoc Codesign ==="
 codesign --force --deep --sign - "$APP_BUNDLE"
 
