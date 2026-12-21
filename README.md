@@ -2,7 +2,7 @@
 
 # O
 
-### Central Status Bar Hub & Orchestrator for Family O
+### clippo · doto · pomo · writo in one native menu bar app
 
 [![Download DMG](https://img.shields.io/badge/Download-o.dmg-black?style=for-the-badge&logo=apple)](https://github.com/lowgame/o/releases/latest)
 [![macOS 14+](https://img.shields.io/badge/macOS-14.0%2B-black?style=flat-square&logo=apple)](https://github.com/lowgame/o)
@@ -23,52 +23,25 @@
 
 ## What is `o`?
 
-**`o`** is the central command hub for the entire **Family O** suite of minimalist macOS productivity tools: [**clippo**](https://github.com/lowgame/clippo), [**doto**](https://github.com/lowgame/doto), [**pomo**](https://github.com/lowgame/pomo), and [**writo**](https://github.com/lowgame/writo).
+**`o`** is the whole **Family O** suite in **one native app**: [**clippo**](https://github.com/lowgame/clippo), [**doto**](https://github.com/lowgame/doto), [**pomo**](https://github.com/lowgame/pomo) and [**writo**](https://github.com/lowgame/writo) now live inside a single process with a single `○` in the menu bar.
 
-Instead of cluttering your macOS menu bar with multiple separate status icons, **`o` replaces them all with a single, elegant `○` glyph**. Through `o`, you gain instantaneous visibility, live telemetry, and one-key control over your entire creative and organizational workflow.
-
----
-
-## The Family O Suite
-
-Each tool in the Family O ecosystem is crafted with radical essentialism, local-first architecture, and strict achromatic design:
-
-| Product | Focus | Repository |
+| Module | Focus | Where |
 | :--- | :--- | :--- |
-| **clippo** | As minimal as possible clipboard history manager | [github.com/lowgame/clippo](https://github.com/lowgame/clippo) |
-| **doto** | Minimalist daily todo, habits & tabbed scratchpad | [github.com/lowgame/doto](https://github.com/lowgame/doto) |
-| **pomo** | Fluid, distraction-free Pomodoro focus timer | [github.com/lowgame/pomo](https://github.com/lowgame/pomo) |
-| **writo** | Radical essentialism markdown writing studio | [github.com/lowgame/writo](https://github.com/lowgame/writo) |
+| **clippo** | Clipboard history (50 items, password managers ignored) | Hub tab `⌘1` |
+| **doto** | Daily todos, repeat/due tasks, history, tabbed scratch notes | Hub tab `⌘2` |
+| **pomo** | 25/5 focus timer, live time in the menu bar, day history | Hub tab `⌘3`, global `⌥⌘P` |
+| **writo** | Markdown writing studio with typewriter mode | Its own window, `⌘4` |
+
+Your existing data is used as is: `~/Library/Application Support/{clippo,doto,pomo,Writo}` and the matching iCloud Drive folders.
 
 ---
 
-## How It Works
+## Why one app
 
-### 1. Dynamic Menu Bar Deduplication
-When `o` runs, it communicates with sister applications via native Darwin Distributed Notifications (`DistributedNotificationCenter`):
-- `clippo`, `doto`, and `pomo` automatically detect the presence of `o` and dynamically hide their individual menu bar status icons (`statusItem?.isVisible = false`).
-- Your menu bar stays clean and quiet with **only `o` visible**.
-- If `o` is ever closed, the sister apps immediately detect it and restore their individual status bar items seamlessly.
-
-### 2. Live Telemetry & Quick Launching
-Clicking `o` (or pressing its global shortcut) opens a featherweight LiquidGlass panel:
-- **Real-Time State:** High-contrast indicator dots display which applications are running or idle.
-- **Live Metrics:**
-  - `clippo`: Number of active clipboard items stored.
-  - `doto`: Count of pending tasks.
-  - `pomo`: Active timer mode & focus session state.
-  - `writo`: Total markdown notes count.
-- **Instant Keyboard Navigation:** Press `1`, `2`, `3`, or `4` to summon the respective app instantly.
-
-### 3. Unified iCloud Backup (`⌘S`)
-Pressing `⌘S` inside `o` (or clicking the cloud icon):
-- Broadcasts a synchronized flush event (`family.o.saveAll`) to all running applications.
-- Synchronizes offline application vaults directly into iCloud Drive (`~/Library/Mobile Documents/com~apple~CloudDocs/`).
-- Displays a coordinated spring-physics micro-HUD (`all saved to icloud`) confirmation overlay.
-
-### 4. Coordinated Lifecycle Control
-- **Launch All / Quit All:** Start or terminate the entire Family O ecosystem with a single click.
-- **Launch at Login:** Native macOS 13+ Service Management API (`SMAppService.mainApp`) integration ensures `o` is ready upon login.
+- **Instant start.** Launch reads only small local files. iCloud Drive is mirrored on its own background queue and is never waited on, so a stuck iCloud can no longer freeze the app (this was the main cause of slow starts before).
+- **Fast typing in writo.** Typography is applied once when a note opens, not on every keystroke; the note list does not re-render while you type; saves are debounced and written off the main thread. About 1 ms per keystroke in a 30,000-character note.
+- **Nothing polls.** No 2-second file polling, no inter-app notifications. The pomo timer wakes once per second only while it runs.
+- **Native throughout.** AppKit shell, non-activating panel (copy in clippo, then `⌘V` straight into the app you were in), TextKit editors, native menus. Zero dependencies, ~1 MB binary.
 
 ---
 
@@ -85,13 +58,17 @@ Pressing `⌘S` inside `o` (or clicking the cloud icon):
 
 | Shortcut | Action | Scope |
 | :--- | :--- | :--- |
-| `1` | Open / Toggle **clippo** panel | In `o` |
-| `2` | Open / Toggle **doto** panel | In `o` |
-| `3` | Open / Toggle **pomo** panel | In `o` |
-| `4` | Bring **writo** to front | In `o` |
-| `⌘S` | Backup all Family O apps to iCloud Drive | In `o` |
-| `esc` | Dismiss `o` hub panel | In `o` |
-| `⌘Q` | Quit `o` (restores individual menu bar icons) | In `o` |
+| `⌘1` `⌘2` `⌘3` | clippo · doto · pomo | Hub |
+| `⌘4` | Open writo | Hub |
+| `⌘S` | Save everything to iCloud Drive | Hub, writo |
+| `⌘,` | Settings menu (theme, pin panel, launch at login) | Hub |
+| `esc` | Clear search / close the panel | Hub |
+| `↑` `↓` `return`, `1`–`9` | Browse, copy | clippo |
+| `space` `1` `2` `⌘R` `H` | Start/pause, focus, rest, reset, history | pomo |
+| `⌥⌘P` | Start / pause pomo from anywhere | Global |
+| `⌘N` `⌘F` `⌘B` `⌘T` | New note, search, sidebar, typewriter mode | writo |
+| `⌘⌫` `⌥⌘Z` `⇧⌘L` `⇧⌘⌫` | Archive, undo archive, archive view, delete forever | writo |
+| `⌘D` | Cycle theme | writo |
 
 ---
 
@@ -107,18 +84,19 @@ Download **[o.dmg](https://github.com/lowgame/o/releases/latest)**, drag **`o.ap
 ```bash
 git clone https://github.com/lowgame/o.git
 cd o
-./Scripts/create_dmg.sh
+swift test                       # logic tests (OKit)
+./Scripts/build_app.sh --install # build, install to /Applications and launch
 ```
 
 ---
 
-## Architecture & Tech Stack
+## Architecture
 
-- **Platform:** macOS 14.0+ (Apple Silicon & Intel)
-- **Language:** Swift 5.9+
-- **Frameworks:** SwiftUI, AppKit, CoreGraphics, ServiceManagement
-- **IPC:** `DistributedNotificationCenter` (zero network overhead, zero port binding)
-- **Binary Size:** Under 1 MB
+- **Platform:** macOS 14.0+ · Swift 5.10 package · zero dependencies
+- `Sources/OKit` — pure logic, no UI: data models (same JSON/Markdown formats as the old apps), search, slugs, `JSONFile`, `CloudMirror` (serial iCloud queue with a journal for moves/deletes), `NoteVault`
+- `Sources/O/App` — menu bar item, hub panel, main menu, Carbon global hotkey
+- `Sources/O/{Clippo,Doto,Pomo,Writo}` — one `@Observable` store and its views per module
+- Development hooks (`DebugHooks.swift`) are inert unless `defaults write com.family-o.hub o.debug -bool true`
 
 ---
 

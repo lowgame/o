@@ -1,36 +1,30 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 5.10
 import PackageDescription
 
+// o — tek süreç, tek menü bar ikonu: clippo, doto, pomo ve writo aynı uygulamanın içinde.
 let package = Package(
     name: "o",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(
-            name: "o",
-            targets: ["O"]
-        ),
-        .library(
-            name: "OCore",
-            targets: ["OCore"]
-        )
+        .executable(name: "o", targets: ["O"])
     ],
-    dependencies: [],
     targets: [
+        // Saf mantık: modeller, dosya formatları, arama, metin araçları (AppKit yok, test edilebilir).
         .target(
-            name: "OCore",
-            dependencies: [],
-            path: "Sources/OCore"
+            name: "OKit",
+            path: "Sources/OKit"
         ),
+        // Arayüz: AppKit kabuk + SwiftUI paneller + native NSTextView editörler.
         .executableTarget(
             name: "O",
-            dependencies: ["OCore"],
+            dependencies: ["OKit"],
             path: "Sources/O"
         ),
         .testTarget(
             name: "OTests",
-            dependencies: ["OCore"],
+            dependencies: ["OKit"],
             path: "Tests/OTests"
         )
     ]
