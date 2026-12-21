@@ -49,6 +49,10 @@ struct PomoView: View {
                 .contentTransition(.numericText(countsDown: true))
                 .animation(Motion.quick, value: store.remaining)
                 .frame(height: 64)
+            if let task = store.focusTask {
+                FocusTaskLabel(title: task.title) { withAnimation(Motion.spring) { store.unlinkTask() } }
+                    .transition(.opacity)
+            }
             HStack(spacing: 14) {
                 if !store.isIdle {
                     CircleButton(symbol: "arrow.counterclockwise", size: 40, weight: .medium, prominent: false) {
@@ -63,6 +67,31 @@ struct PomoView: View {
             .frame(height: 48)
         }
         .padding(.top, 4)
+    }
+}
+
+/// Odaklanılan doto görevi; × bağı koparır (görev kalır).
+private struct FocusTaskLabel: View {
+    let title: String
+    let unlink: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(Typeface.avenir(12.5, .medium))
+                .foregroundStyle(Color.oNeutral)
+                .lineLimit(1)
+            Button(action: unlink) {
+                Text("×").font(.system(size: 12, weight: .light)).foregroundStyle(Color.oNeutral)
+                    .frame(width: 16, height: 16).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(hovered ? 1 : 0)
+            .help("Görevle bağı kaldır")
+        }
+        .frame(maxWidth: 280)
+        .onHover { hovered = $0 }
     }
 }
 

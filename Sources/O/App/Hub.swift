@@ -38,6 +38,10 @@ final class Hub: NSObject, NSWindowDelegate {
     var tab: HubTab = HubTab(rawValue: UserDefaults.standard.integer(forKey: "o.tab")) ?? .clippo {
         didSet {
             UserDefaults.standard.set(tab.rawValue, forKey: "o.tab")
+            if isSearching {
+                isSearching = false
+                HubSearch.shared.reset()
+            }
             if tab != .clippo { ClipPreview.shared.hide() }
             resize()
             focusToken += 1
@@ -54,6 +58,27 @@ final class Hub: NSObject, NSWindowDelegate {
     @ObservationIgnored private var lastStatus = ""
 
     var isOpen: Bool { panelWindow?.isVisible ?? false }
+    /// ⌘K araması açık: etkin sekmenin yerine geçer.
+    private(set) var isSearching = false
+
+    private var panelHeight: CGFloat { isSearching ? max(tab.height, 440) : tab.height }
+
+    func showSearch() {
+        if !isOpen { show() }
+        HubSearch.shared.reset()
+        ClipPreview.shared.hide()
+        isSearching = true
+        resize()
+        focusToken += 1
+    }
+
+    func endSearch() {
+        guard isSearching else { return }
+        isSearching = false
+        HubSearch.shared.reset()
+        resize()
+        focusToken += 1
+    }
 
     // MARK: Kurulum
 
@@ -131,12 +156,17 @@ final class Hub: NSObject, NSWindowDelegate {
     }
 
     func close() {
+        HotKeyCenter.shared.cancelRecording()
         guard let panel = panelWindow, panel.isVisible else { return }
         ClipPreview.shared.hide()
         removeMonitors()
         DotoStore.shared.flush()
         NotoStore.shared.flush()
         panel.orderOut(nil)
+        if isSearching {
+            isSearching = false
+            HubSearch.shared.reset()
+        }
         hud = nil
     }
 
@@ -170,7 +200,7 @@ final class Hub: NSObject, NSWindowDelegate {
     }
 
     private func makePanel() -> HubPanel {
-        let panel = HubPanel(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: tab.height), styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView], backing: .buffered, defer: true)
+        let panel = HubPanel(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: panelHeight), styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView], backing: .buffered, defer: true)
         panel.isFloatingPanel = true
         panel.level = .statusBar
         panel.isOpaque = false
@@ -218,7 +248,7 @@ final class Hub: NSObject, NSWindowDelegate {
     }
 
     private func position(_ panel: NSPanel) {
-        let size = NSSize(width: Self.width, height: tab.height)
+        let size = NSSize(width: Self.width, height: panelHeight)
         guard let button = statusItem?.button, let window = button.window else {
             panel.setContentSize(size)
             panel.center()
@@ -237,7 +267,7 @@ final class Hub: NSObject, NSWindowDelegate {
     private func resize() {
         guard let panel = panelWindow, panel.isVisible else { return }
         var frame = panel.frame
-        let height = tab.height
+        let height = panelHeight
         guard frame.height != height else { return }
         frame.origin.y += frame.height - height
         frame.size.height = height
@@ -275,6 +305,10 @@ final class Hub: NSObject, NSWindowDelegate {
 
     private func handleKey(_ event: NSEvent) -> Bool {
         guard let panel = panelWindow, event.window === panel || event.window === nil else { return false }
+        if HotKeyCenter.shared.recording != nil {
+            HotKeyCenter.shared.record(event)
+            return true
+        }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
@@ -287,6 +321,9 @@ final class Hub: NSObject, NSWindowDelegate {
             case "5":
                 close()
                 WritoWindow.shared.show()
+                return true
+            case "k":
+                isSearching ? endSearch() : showSearch()
                 return true
             case "s": saveAll(); return true
             case "w": close(); return true
@@ -303,6 +340,16 @@ final class Hub: NSObject, NSWindowDelegate {
             }
         }
         if flags == [.command, .shift], key == "z" { return send(Selector(("redo:"))) }
+
+        if isSearching {
+            switch event.keyCode {
+            case 126 where flags.isEmpty: HubSearch.shared.move(-1); return true
+            case 125 where flags.isEmpty: HubSearch.shared.move(1); return true
+            case 36, 76: HubSearch.shared.openSelected(); return true
+            case 53: endSearch(); return true
+            default: return false
+            }
+        }
 
         let handled: Bool
         switch tab {
@@ -400,6 +447,7 @@ enum HubMenu {
             .submenu("Tema", ThemeMode.allCases.map { mode in
                 MenuEntry.action(mode.title, checked: settings.theme == mode) { Settings.shared.theme = mode }
             }),
+            .submenu("Kısayollar", HotKeyCenter.shared.menuEntries()),
             .action("Paneli Sabitle", checked: settings.isPinned) { Hub.shared.togglePin() },
             .action("Başlangıçta Aç", checked: settings.launchAtLogin) { Settings.shared.toggleLaunchAtLogin() },
             .separator,

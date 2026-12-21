@@ -13,6 +13,10 @@ final class PomoStore {
     private(set) var isRunning = false
     var showHistory = false
     private(set) var today: [SessionItem] = []
+    /// Odak oturumunun bağlı olduğu doto görevi (bitince süresi göreve eklenir).
+    private(set) var focusTask: FocusTask? = FocusTask.load() {
+        didSet { FocusTask.save(focusTask) }
+    }
     private(set) var history: [DayRecord] = []
 
     /// Menü çubuğu gibi SwiftUI dışı gözlemciler için (her saniye ve durum değişiminde).
@@ -48,22 +52,7 @@ final class PomoStore {
         today = sessionsFile.load() ?? []
         history = historyFile.load() ?? []
         rollOver()
-        sessionsFile.pullFromCloud { value in
-            MainActor.assumeIsolated {
-                let store = PomoStore.shared
-                guard store.edits == 0 else { return }
-                store.today = value
-                store.rollOver()
-            }
-        }
-        historyFile.pullFromCloud { value in
-            MainActor.assumeIsolated {
-                let store = PomoStore.shared
-                guard store.edits == 0 else { return }
-                store.history = value
-                store.rollOver()
-            }
-        }
+        syncFromCloud()
         let roll: @Sendable (Notification) -> Void = { _ in
             MainActor.assumeIsolated {
                 PomoStore.shared.rollOver()
@@ -146,9 +135,29 @@ final class PomoStore {
         self.timer = timer
     }
 
+    /// doto'dan: bu görev için odaklan. Duraklatılmış odak varsa sürer, yoksa yeni odak başlar.
+    func focus(on task: TaskItem) {
+        focusTask = FocusTask(id: task.id, title: task.title)
+        if mode != .focus { switchMode(.focus) }
+        if !isRunning { resume() }
+        notify()
+    }
+
+    func unlinkTask() {
+        focusTask = nil
+    }
+
+    /// Görev tamamlandı ya da silindi: bağ kopar.
+    func taskFinished(_ id: UUID) {
+        if focusTask?.id == id { focusTask = nil }
+    }
+
     private func complete() {
         let finished = mode
         let now = Date()
+        if finished == .focus, let task = focusTask {
+            DotoStore.shared.addFocus(task.id, seconds: finished.duration)
+        }
         today.append(SessionItem(mode: finished, startedAt: startedAt ?? now.addingTimeInterval(-finished.duration), completedAt: now, duration: finished.duration, isCompleted: true))
         rollOver()
         save()
@@ -161,6 +170,33 @@ final class PomoStore {
 
     private func rollOver() {
         if PomoLedger.rollOver(today: &today, history: &history) { save() }
+    }
+
+    /// Açılışta ve iCloud'da pomo değiştiğinde.
+    func syncFromCloud() {
+        let snapshot = edits
+        sessionsFile.pullFromCloud { value in
+            MainActor.assumeIsolated {
+                let store = PomoStore.shared
+                guard store.edits == snapshot, !store.saver.isPending else { return false }
+                if value != store.today {
+                    store.today = value
+                    store.rollOver()
+                }
+                return true
+            }
+        }
+        historyFile.pullFromCloud { value in
+            MainActor.assumeIsolated {
+                let store = PomoStore.shared
+                guard store.edits == snapshot, !store.saver.isPending else { return false }
+                if value != store.history {
+                    store.history = value
+                    store.rollOver()
+                }
+                return true
+            }
+        }
     }
 
     private func notify() {
@@ -226,5 +262,25 @@ final class ScreenFlash {
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         return window
+    }
+}
+
+/// pomo'nun odaklandığı görev. Uygulama yeniden açılınca da hatırlanır.
+struct FocusTask: Codable, Equatable {
+    let id: UUID
+    let title: String
+
+    private static let key = "pomo.focusTask"
+
+    static func load() -> FocusTask? {
+        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(FocusTask.self, from: $0) }
+    }
+
+    static func save(_ task: FocusTask?) {
+        if let task, let data = try? JSONEncoder().encode(task) {
+            UserDefaults.standard.set(data, forKey: key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 }

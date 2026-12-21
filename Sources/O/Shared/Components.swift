@@ -94,12 +94,16 @@ enum HUDKind: Equatable {
     case copied
     case saved
     case sent
+    case shortcut(String)
+    case toDoto(Int)
 
     var text: String {
         switch self {
         case .copied: return "copied"
         case .saved: return "saved to icloud"
         case .sent: return "sent to writo"
+        case .shortcut: return "shortcut"
+        case let .toDoto(count): return count == 1 ? "added to doto" : "\(count) tasks added to doto"
         }
     }
 }
@@ -118,6 +122,10 @@ struct HUDOverlay: View {
                     Image(systemName: "icloud.fill").font(.system(size: 30, weight: .semibold))
                 case .sent:
                     Text("→").font(Typeface.mono(30, .bold))
+                case let .shortcut(display):
+                    Text(display).font(Typeface.mono(24, .bold))
+                case .toDoto:
+                    Text("●").font(Typeface.mono(26, .bold))
                 }
                 Text(kind.text).font(Typeface.mono(14, .semibold))
             }

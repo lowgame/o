@@ -3,6 +3,9 @@ import OKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var cloudWatcher: CloudWatcher?
+    private var wakeObserver: NSObjectProtocol?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Settings.shared.applyTheme()
         MainMenu.shared.install()
@@ -15,11 +18,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DotoStore.shared.start()
         PomoStore.shared.start()
         NotoStore.shared.start()
-        HotKey.shared.register()
+        HotKeyCenter.shared.install()
         DebugHooks.install()
 
         // writo notları arka planda önceden okunur: pencere ilk açılışta anında dolu gelir.
         WritoStore.shared.load()
+        watchCloud()
+    }
+
+    /// Başka bir Mac'teki değişiklikler o açıkken de gelir: iCloud bir klasörü değiştirince o modül yeniden eşitlenir.
+    private func watchCloud() {
+        let watcher = CloudWatcher(folders: ["writo", "noto", "doto", "pomo", "clippo"]) { folders in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { AppDelegate.sync(folders) }
+            }
+        }
+        watcher.start()
+        cloudWatcher = watcher
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppDelegate.sync(["writo", "noto", "doto", "pomo", "clippo"]) }
+        }
+    }
+
+    static func sync(_ folders: Set<String>) {
+        if folders.contains("writo") { WritoStore.shared.reconcileCloud() }
+        if folders.contains("noto") { NotoStore.shared.syncFromCloud() }
+        if folders.contains("doto") { DotoStore.shared.syncFromCloud() }
+        if folders.contains("pomo") { PomoStore.shared.syncFromCloud() }
+        if folders.contains("clippo") { ClippoStore.shared.syncFromCloud() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

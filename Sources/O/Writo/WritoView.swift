@@ -72,6 +72,11 @@ private struct WritoSidebar: View {
                             WritoRow(meta: meta, isSelected: meta.id == store.selectedID)
                                 .id(meta.id)
                         }
+                        if !store.isViewingArchive && store.query.isEmpty {
+                            ForEach(store.cloudPending, id: \.self) { filename in
+                                CloudPendingRow(filename: filename)
+                            }
+                        }
                     }
                 }
                 .onChange(of: store.selectedID) { _, id in
@@ -165,7 +170,7 @@ private struct WritoRow: View, Equatable {
                     .foregroundStyle(isSelected ? Color.oBackground : Color.oForeground)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(Self.date(meta.createdAt))
+                Text(meta.isConflictCopy ? "conflict" : Self.date(meta.createdAt))
                     .font(Typeface.mono(11))
                     .foregroundStyle(isSelected ? Color.oBackground.opacity(0.7) : Color.oNeutral)
                     .lineLimit(1)
@@ -192,6 +197,31 @@ private struct WritoRow: View, Equatable {
 
     static func date(_ date: Date) -> String {
         Calendar.current.component(.year, from: date) == currentYear ? short.string(from: date) : long.string(from: date)
+    }
+}
+
+/// Yalnızca iCloud'da olan, henüz bu Mac'e inmemiş not: indirme başlatıldı, inince normal satıra dönüşür.
+private struct CloudPendingRow: View {
+    let filename: String
+
+    var body: some View {
+        Button { WritoStore.shared.reconcileCloud() } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text((filename as NSString).deletingPathExtension)
+                    .font(Typeface.charter(14.5))
+                    .foregroundStyle(Color.oNeutral)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "icloud.and.arrow.down")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.oNeutral)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("iCloud'dan iniyor; inince burada açılır")
     }
 }
 

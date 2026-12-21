@@ -20,7 +20,7 @@ struct NotoView: View {
                 documentID: NotoStore.documentID,
                 initialText: { NotoStore.shared.text },
                 font: Typeface.charterNS(15),
-                placeholder: "one page. ⌘↩ sends it to writo as a new note.",
+                placeholder: "one page. ⌘↩ sends it to writo, ⇧⌘↩ turns a line into a doto task.",
                 focusToken: hub.focusToken,
                 onChange: { NotoStore.shared.update($0) }
             )
@@ -78,8 +78,17 @@ private struct SendButton: View {
 enum NotoActions {
     static func handle(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
-        if flags == .command, event.keyCode == 36 || event.keyCode == 76 {
+        guard event.keyCode == 36 || event.keyCode == 76 else { return false }
+        if flags == .command {
             NotoStore.shared.sendToWrito()
+            return true
+        }
+        if flags == [.command, .shift] {
+            if let textView = Hub.shared.panelWindow?.firstResponder as? NSTextView {
+                NotoStore.shared.sendLinesToDoto(textView)
+            } else {
+                NSSound.beep()
+            }
             return true
         }
         return false

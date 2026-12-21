@@ -106,11 +106,15 @@ public final class NoteVault: @unchecked Sendable {
 
     public let dir: URL
     public let archiveDir: URL
+    /// Notlardaki resimler: Writo/images (bağlantılar `images/ad.png`, Writo köküne göre çözülür).
+    public var imagesDir: URL { dir.appendingPathComponent("images", isDirectory: true) }
     private let useCloud: Bool
     private let fm = FileManager.default
     private var names: [UUID: (filename: String, archived: Bool)] = [:]
     private var custom: Set<String> = []
     private var prepared = false
+    /// Yalnızca iCloud kuyruğunda kullanılır.
+    private let ledger = SyncLedger(url: OPaths.localDir("o").appendingPathComponent("writo-sync.json"))
 
     /// Ana thread'de oluşturulabilir: disk erişimi ilk ioQueue çağrısına kadar ertelenir.
     public init(dir: URL? = nil, useCloud: Bool = true) {
@@ -236,7 +240,11 @@ public final class NoteVault: @unchecked Sendable {
     public func delete(id: UUID) {
         guard let entry = names[id] else { return }
         try? fm.removeItem(at: folder(entry.archived).appendingPathComponent(entry.filename))
-        if useCloud { CloudMirror.shared.remove(Self.cloudPath(entry.filename, archived: entry.archived)) }
+        if useCloud {
+            let path = Self.cloudPath(entry.filename, archived: entry.archived)
+            CloudMirror.shared.remove(path)
+            CloudMirror.shared.run { [ledger] in ledger.update { $0[path] = nil } }
+        }
         if custom.remove(entry.filename) != nil { saveCustom() }
         names[id] = nil
     }
@@ -249,55 +257,160 @@ public final class NoteVault: @unchecked Sendable {
         public let archived: Bool
         public let data: Data
         public let date: Date
+        /// İki tarafta da son eşitlemeden sonra değişmiş: yerel kalır, bulut sürümü ayrı nota yazılır.
+        public let isConflict: Bool
+    }
+
+    public struct CloudScan: Sendable {
+        public let files: [CloudFile]
+        /// Yalnızca iCloud'da olan, henüz Mac'e inmemiş notlar (indirme başlatıldı).
+        public let pending: [String]
+        /// Başka bir Mac'ten bu taramada inen resim sayısı.
+        public var imagesPulled = 0
+    }
+
+    /// Resim dosyasını yazar (ioQueue) ve iCloud'a yansıtır. Adlar benzersizdir; resimler değişmez.
+    public func saveImage(_ data: Data, name: String) {
+        try? fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+        let url = imagesDir.appendingPathComponent(name)
+        guard (try? data.write(to: url, options: .atomic)) != nil, useCloud else { return }
+        CloudMirror.shared.write(data, to: "writo/images/\(name)", date: OPaths.modificationDate(url))
+    }
+
+    /// Resimler var/yok üzerinden iki yönlü eşitlenir (iCloud kuyruğunda). İndirilen resim sayısını döndürür.
+    static func syncImages(local: URL, cloud: URL) -> Int {
+        let fm = FileManager.default
+        let list: (URL) -> [URL] = { folder in
+            ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
+                .filter { !$0.hasDirectoryPath }
+        }
+        let cloudFiles = list(cloud)
+        let localNames = Set(list(local).map(\.lastPathComponent))
+        var pulled = 0
+        for file in cloudFiles where !localNames.contains(file.lastPathComponent) {
+            guard OPaths.isReadable(file), let data = try? Data(contentsOf: file) else { continue }
+            try? fm.createDirectory(at: local, withIntermediateDirectories: true)
+            if (try? data.write(to: local.appendingPathComponent(file.lastPathComponent), options: .atomic)) != nil { pulled += 1 }
+        }
+        let cloudNames = Set(cloudFiles.map(\.lastPathComponent))
+        for file in list(local) where !cloudNames.contains(file.lastPathComponent) {
+            if let data = try? Data(contentsOf: file) {
+                CloudMirror.shared.write(data, to: "writo/images/\(file.lastPathComponent)", date: OPaths.modificationDate(file))
+            }
+        }
+        return pulled
     }
 
     public struct CloudChange: Sendable {
         public let id: UUID
         public let isNew: Bool
         public let entry: Entry
+
+        public init(id: UUID, isNew: Bool, entry: Entry) {
+            self.id = id
+            self.isNew = isNew
+            self.entry = entry
+        }
     }
 
-    /// 1. adım (iCloud kuyruğunda, beklemeye dayanıklı): daha yeni bulut dosyalarını okur, yerelde daha yeni
-    /// olanları buluta yollar. İndirilmemiş dosyalar için indirmeyi başlatır ve atlar.
-    public func scanCloud(_ completion: @escaping @Sendable ([CloudFile]) -> Void) {
-        guard useCloud else { return completion([]) }
-        let local = dir, localArchive = archiveDir
+    /// 1. adım (iCloud kuyruğunda, beklemeye dayanıklı). Her dosya için son eşitlenen içeriğin özeti tutulur:
+    /// - yalnız bulut değiştiyse alınır, yalnız yerel değiştiyse buluta yollanır;
+    /// - ikisi de değiştiyse yerel korunur ve bulut sürümü çakışma kopyası olarak gelir (hiçbir yazı kaybolmaz);
+    /// - özet yoksa (ilk eşitleme) daha yeni olan kazanır.
+    /// İndirilmemiş dosyalar için indirme başlatılır ve `pending` olarak bildirilir.
+    public func scanCloud(_ completion: @escaping @Sendable (CloudScan) -> Void) {
+        guard useCloud else { return completion(CloudScan(files: [], pending: [])) }
+        let local = dir, localArchive = archiveDir, ledger = self.ledger
         CloudMirror.shared.run {
-            guard let root = OPaths.cloudRoot else { return completion([]) }
+            ioQueue.sync {}
+            guard let root = OPaths.cloudRoot else { return completion(CloudScan(files: [], pending: [])) }
             var pulled: [CloudFile] = []
+            var pending: [String] = []
+            var records: [String: String?] = [:]
             for archived in [false, true] {
                 let localFolder = archived ? localArchive : local
                 let cloudFolder = root.appendingPathComponent(archived ? "writo/.archive" : "writo", isDirectory: true)
                 var cloudNames = Set<String>()
                 for cloudFile in NoteVault.markdownFiles(in: cloudFolder) {
                     let name = cloudFile.lastPathComponent
+                    let path = NoteVault.cloudPath(name, archived: archived)
                     cloudNames.insert(name)
+                    let localURL = localFolder.appendingPathComponent(name)
                     let cloudDate = OPaths.modificationDate(cloudFile) ?? .distantPast
-                    let localDate = OPaths.modificationDate(localFolder.appendingPathComponent(name))
-                    if let localDate, cloudDate.timeIntervalSince(localDate) <= 1 {
-                        if localDate.timeIntervalSince(cloudDate) > 1, let data = try? Data(contentsOf: localFolder.appendingPathComponent(name)) {
-                            CloudMirror.shared.write(data, to: NoteVault.cloudPath(name, archived: archived))
-                        }
+                    let localDate = OPaths.modificationDate(localURL)
+                    let base = ledger.value(path)
+                    if let localDate, abs(cloudDate.timeIntervalSince(localDate)) <= 1 {
+                        if base == nil, let data = try? Data(contentsOf: localURL) { records[path] = contentDigest(data) }
                         continue
                     }
-                    guard OPaths.isReadable(cloudFile), let data = try? Data(contentsOf: cloudFile) else { continue }
-                    pulled.append(CloudFile(filename: name, archived: archived, data: data, date: cloudDate))
+                    guard OPaths.isReadable(cloudFile), let cloudData = try? Data(contentsOf: cloudFile) else {
+                        if localDate == nil, !archived { pending.append(name) }
+                        continue
+                    }
+                    let cloudDigest = contentDigest(cloudData)
+                    guard let localDate, let localData = try? Data(contentsOf: localURL) else {
+                        pulled.append(CloudFile(filename: name, archived: archived, data: cloudData, date: cloudDate, isConflict: false))
+                        records[path] = cloudDigest
+                        continue
+                    }
+                    let localDigest = contentDigest(localData)
+                    if localDigest == cloudDigest {
+                        records[path] = localDigest
+                        continue
+                    }
+                    switch NoteVault.resolve(base: base, local: localDigest, cloud: cloudDigest, localDate: localDate, cloudDate: cloudDate) {
+                    case .pull:
+                        pulled.append(CloudFile(filename: name, archived: archived, data: cloudData, date: cloudDate, isConflict: false))
+                        records[path] = cloudDigest
+                    case .push:
+                        CloudMirror.shared.write(localData, to: path, date: localDate)
+                        records[path] = localDigest
+                    case .conflict:
+                        pulled.append(CloudFile(filename: name, archived: archived, data: cloudData, date: cloudDate, isConflict: true))
+                        CloudMirror.shared.write(localData, to: path, date: localDate)
+                        records[path] = localDigest
+                    }
                 }
                 for localFile in NoteVault.markdownFiles(in: localFolder) where !cloudNames.contains(localFile.lastPathComponent) {
                     if let data = try? Data(contentsOf: localFile) {
-                        CloudMirror.shared.write(data, to: NoteVault.cloudPath(localFile.lastPathComponent, archived: archived))
+                        let path = NoteVault.cloudPath(localFile.lastPathComponent, archived: archived)
+                        CloudMirror.shared.write(data, to: path, date: OPaths.modificationDate(localFile))
+                        records[path] = contentDigest(data)
                     }
                 }
             }
-            completion(pulled)
+            ledger.update { map in
+                for (path, digest) in records { map[path] = digest }
+            }
+            var scan = CloudScan(files: pulled, pending: pending.sorted())
+            scan.imagesPulled = NoteVault.syncImages(local: local.appendingPathComponent("images", isDirectory: true),
+                                                     cloud: root.appendingPathComponent("writo/images", isDirectory: true))
+            completion(scan)
         }
     }
 
-    /// 2. adım (ioQueue): okunan bulut dosyalarını yerele yazar, değişen/yeni notları döndürür.
+    enum Resolution { case pull, push, conflict }
+
+    /// Eşitleme kararı (test edilebilir).
+    static func resolve(base: String?, local: String, cloud: String, localDate: Date, cloudDate: Date) -> Resolution {
+        guard let base else { return cloudDate > localDate ? .pull : .push }
+        switch (local != base, cloud != base) {
+        case (false, _): return .pull
+        case (true, false): return .push
+        case (true, true): return .conflict
+        }
+    }
+
+    /// 2. adım (ioQueue): bulut sürümlerini yerele yazar ve kaydeder. Çakışmalar yeni dosyaya yazılır.
     public func apply(_ files: [CloudFile]) -> [CloudChange] {
         prepare()
         var changes: [CloudChange] = []
         for file in files {
+            if file.isConflict {
+                let content = String(decoding: file.data, as: UTF8.self)
+                changes.append(CloudChange(id: UUID(), isNew: true, entry: createConflictCopy(content: content, of: file.filename, archived: file.archived)))
+                continue
+            }
             let url = folder(file.archived).appendingPathComponent(file.filename)
             if let localDate = OPaths.modificationDate(url), localDate.timeIntervalSince(file.date) >= -1 { continue }
             guard (try? file.data.write(to: url, options: .atomic)) != nil else { continue }
@@ -307,6 +420,18 @@ public final class NoteVault: @unchecked Sendable {
             changes.append(CloudChange(id: entry.id, isNew: existing == nil, entry: entry))
         }
         return changes
+    }
+
+    /// Başka bir Mac'teki sürümü yanına yeni not olarak yazar: "<ad>-cakisma-<tarih>.md" (ioQueue).
+    public func createConflictCopy(content: String, of filename: String, archived: Bool) -> Entry {
+        prepare()
+        let stem = (filename as NSString).deletingPathExtension
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmm"
+        let name = uniqueName(base: "\(stem)-cakisma-\(formatter.string(from: Date()))", archived: archived)
+        writeFile(content, filename: name, archived: archived)
+        return register(url: folder(archived).appendingPathComponent(name), archived: archived)
     }
 
     // MARK: Yardımcılar
@@ -325,8 +450,12 @@ public final class NoteVault: @unchecked Sendable {
 
     private func writeFile(_ content: String, filename: String, archived: Bool) {
         let data = Data(content.utf8)
-        try? data.write(to: folder(archived).appendingPathComponent(filename), options: .atomic)
-        if useCloud { CloudMirror.shared.write(data, to: Self.cloudPath(filename, archived: archived)) }
+        let url = folder(archived).appendingPathComponent(filename)
+        guard (try? data.write(to: url, options: .atomic)) != nil, useCloud else { return }
+        let path = Self.cloudPath(filename, archived: archived)
+        let digest = contentDigest(data)
+        CloudMirror.shared.write(data, to: path, date: OPaths.modificationDate(url))
+        CloudMirror.shared.run { [ledger] in ledger.update { $0[path] = digest } }
     }
 
     private func move(_ filename: String, from archived: Bool, to target: String, toArchived: Bool) {
@@ -335,12 +464,49 @@ public final class NoteVault: @unchecked Sendable {
         if fm.fileExists(atPath: source.path) {
             try? fm.moveItem(at: source, to: destination)
         }
-        if useCloud { CloudMirror.shared.move(Self.cloudPath(filename, archived: archived), to: Self.cloudPath(target, archived: toArchived)) }
+        if useCloud {
+            let from = Self.cloudPath(filename, archived: archived), to = Self.cloudPath(target, archived: toArchived)
+            CloudMirror.shared.move(from, to: to)
+            CloudMirror.shared.run { [ledger] in
+                ledger.update { map in
+                    map[to] = map[from]
+                    map[from] = nil
+                }
+            }
+        }
     }
 
     private func saveCustom() {
         if let data = try? JSONEncoder().encode(custom.sorted()) {
             try? data.write(to: customFile, options: .atomic)
         }
+    }
+}
+
+/// Her not dosyasının iki tarafta en son aynı olduğu içeriğin özeti. Yalnızca iCloud kuyruğunda kullanılır.
+final class SyncLedger: @unchecked Sendable {
+    private let url: URL
+    private var map: [String: String]?
+
+    init(url: URL) {
+        self.url = url
+    }
+
+    private func loaded() -> [String: String] {
+        if let map { return map }
+        let value = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        map = value
+        return value
+    }
+
+    func value(_ path: String) -> String? { loaded()[path] }
+
+    func update(_ change: (inout [String: String]) -> Void) {
+        var value = loaded()
+        let before = value
+        change(&value)
+        guard value != before else { return }
+        map = value
+        if let data = try? JSONEncoder().encode(value) { try? data.write(to: url, options: .atomic) }
     }
 }

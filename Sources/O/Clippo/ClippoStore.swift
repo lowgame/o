@@ -50,10 +50,7 @@ final class ClippoStore {
     func start() {
         items = Array((file.load() ?? []).prefix(Self.capacity))
         recompute()
-        // Başka bir Mac'te kopyalananlar: iCloud arka planda okunur, birleştirilir (yerel hiçbir şey kaybolmaz).
-        file.pullFromCloud { cloud in
-            MainActor.assumeIsolated { ClippoStore.shared.merge(cloud) }
-        }
+        syncFromCloud()
         lastChange = pasteboard.changeCount
         let timer = Timer(timeInterval: 0.5, repeats: true) { _ in
             MainActor.assumeIsolated { ClippoStore.shared.poll() }
@@ -84,6 +81,17 @@ final class ClippoStore {
         if items.count > Self.capacity { items.removeLast(items.count - Self.capacity) }
         recompute()
         scheduleSave()
+    }
+
+    /// Başka bir Mac'te kopyalananlar: iCloud arka planda okunur, birleştirilir (yerel hiçbir şey kaybolmaz).
+    func syncFromCloud() {
+        file.pullFromCloud { cloud in
+            MainActor.assumeIsolated {
+                ClippoStore.shared.merge(cloud)
+                // Yerel dosya değiştirilmez: birleşim yeni bir şey getirdiyse zaten kaydedilir.
+                return false
+            }
+        }
     }
 
     private func merge(_ cloud: [ClipItem]) {

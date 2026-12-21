@@ -14,6 +14,9 @@ struct HubView: View {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
+            if let action = HotKeyCenter.shared.recording {
+                RecordingOverlay(action: action)
+            }
             if let hud = hub.hud {
                 HUDOverlay(kind: hud)
             }
@@ -25,12 +28,41 @@ struct HubView: View {
 
     @ViewBuilder
     private var content: some View {
+        if hub.isSearching {
+            HubSearchView(search: HubSearch.shared, focusToken: hub.focusToken)
+        } else {
+            tabContent
+        }
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
         switch hub.tab {
         case .clippo: ClippoView(store: ClippoStore.shared, hub: hub)
         case .doto: DotoView(store: DotoStore.shared, hub: hub)
         case .pomo: PomoView(store: PomoStore.shared)
         case .noto: NotoView(store: NotoStore.shared, hub: hub)
         }
+    }
+}
+
+/// Yeni genel kısayol beklenirken panelin üstünde.
+private struct RecordingOverlay: View {
+    let action: HotKeyAction
+
+    var body: some View {
+        ZStack {
+            Color.oBackground.opacity(0.94)
+            VStack(spacing: 10) {
+                Text("press a shortcut for \(action.label)")
+                    .font(Typeface.avenir(14, .medium))
+                    .foregroundStyle(Color.oForeground)
+                Text("esc cancel  ·  ⌫ turn off")
+                    .font(Typeface.mono(11))
+                    .foregroundStyle(Color.oNeutral)
+            }
+        }
+        .transition(.opacity)
     }
 }
 

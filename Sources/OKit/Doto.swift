@@ -10,6 +10,8 @@ public struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     public var dueDate: Date?
     public let createdAt: Date
     public var lastResetDate: Date?
+    /// pomo'da bu göreve bağlı tamamlanan odak süresi (saniye). Eski dosyalarda yok: nil.
+    public var focusSeconds: TimeInterval?
 
     public init(
         id: UUID = UUID(),
@@ -79,6 +81,31 @@ public struct NoteItem: Identifiable, Codable, Equatable, Sendable {
 }
 
 public enum DotoLogic {
+    /// Not satırından görev başlığı: liste ve onay kutusu işaretleri ile başlık #'leri atılır.
+    public static func taskTitle(fromLine line: String) -> String {
+        var text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        let patterns = [#"^[-*+•]\s*\[[ xX]?\]\s*"#, #"^[-*+•]\s+"#, #"^\d+[.)]\s+"#, #"^#+\s*"#, #"^\[[ xX]?\]\s*"#]
+        for pattern in patterns {
+            if let range = text.range(of: pattern, options: .regularExpression) {
+                text.removeSubrange(range)
+                break
+            }
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Eski doto notunun writo'daki metni: boşsa nil; özel başlık ilk satırda yoksa başa eklenir.
+    public static func writoText(for note: NoteItem) -> String? {
+        let body = note.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return nil }
+        let title = note.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isGeneric = title.isEmpty || title == "scratch" || title == "note" || title.range(of: #"^note \d+$"#, options: .regularExpression) != nil
+        if isGeneric || WritoText.title(of: body).caseInsensitiveCompare(title) == .orderedSame {
+            return body + "\n"
+        }
+        return "\(title)\n\n\(body)\n"
+    }
+
     /// Aktifler önce (son tarihi olanlar tarihe göre, sonra oluşturulma), ardından tamamlananlar (en yeni üstte).
     public static func ordered(_ tasks: [TaskItem]) -> [TaskItem] {
         let active = tasks.filter { !$0.isCompleted }.sorted { a, b in

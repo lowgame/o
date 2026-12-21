@@ -2,6 +2,7 @@ import AppKit
 import Observation
 import OKit
 
+
 /// noto: tek sayfalık hızlı not. ~/Library/Application Support/noto/noto.md + iCloud Drive/noto/noto.md.
 /// Metin gözlem dışında tutulur; yazarken yalnızca küçük sayaç yeniden çizilir.
 @MainActor
@@ -27,13 +28,25 @@ final class NotoStore {
     func start() {
         text = file.load() ?? ""
         recount()
+        syncFromCloud()
+    }
+
+    /// Açılışta ve iCloud'da noto değiştiğinde. İki Mac'te aynı anda yazıldıysa buradaki sayfa kalır,
+    /// diğer Mac'in sayfası kaybolmasın diye writo'ya not olarak gider.
+    func syncFromCloud() {
+        let snapshot = edits
         file.pullFromCloud { cloud in
             MainActor.assumeIsolated {
                 let store = NotoStore.shared
-                guard store.edits == 0, cloud != store.text else { return }
+                guard cloud != store.text else { return true }
+                guard store.edits == snapshot, !store.saver.isPending else {
+                    if !cloud.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { WritoStore.shared.importNote(cloud) }
+                    return false
+                }
                 store.text = cloud
                 store.recount()
                 store.revision += 1
+                return true
             }
         }
     }
@@ -43,6 +56,12 @@ final class NotoStore {
         edits += 1
         recount()
         saver.schedule { NotoStore.shared.file.save(NotoStore.shared.text) }
+    }
+
+    /// Sayfayı tümüyle değiştirir ve editörü yeniden yükler (geliştirme kancaları için).
+    func replaceAll(_ new: String) {
+        update(new)
+        revision += 1
     }
 
     /// Sayfayı writo'ya yeni not olarak taşır ve noto'yu boşaltır.
@@ -57,6 +76,30 @@ final class NotoStore {
         file.save("")
         revision += 1
         Hub.shared.flash(.sent)
+    }
+
+    /// İmlecin bulunduğu satırı (ya da seçimin kapsadığı satırları) doto görevi yapar ve sayfadan çıkarır.
+    /// Metin görünümü üzerinden değiştirildiği için ⌘Z ile geri alınabilir.
+    func sendLinesToDoto(_ textView: NSTextView) {
+        let string = textView.string as NSString
+        let selection = textView.selectedRange()
+        let range = string.lineRange(for: selection)
+        let titles = string.substring(with: range)
+            .components(separatedBy: .newlines)
+            .map(DotoLogic.taskTitle(fromLine:))
+            .filter { !$0.isEmpty }
+        guard !titles.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        for title in titles {
+            DotoStore.shared.addTask(title, isRepeat: false, dueInDays: nil)
+        }
+        if textView.shouldChangeText(in: range, replacementString: "") {
+            textView.replaceCharacters(in: range, with: "")
+            textView.didChangeText()
+        }
+        Hub.shared.flash(.toDoto(titles.count))
     }
 
     private func recount() {

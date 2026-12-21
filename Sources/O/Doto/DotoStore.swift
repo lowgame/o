@@ -8,27 +8,20 @@ import UniformTypeIdentifiers
 final class DotoStore {
     static let shared = DotoStore()
 
-    enum Section { case tasks, notes, history }
+    enum Section { case tasks, history }
 
     var section: Section = .tasks
     private(set) var tasks: [TaskItem] = []
     private(set) var ordered: [TaskItem] = []
     private(set) var deleted: [TaskItem] = []
-    private(set) var notes: [NoteItem] = []
-    var activeNoteID: UUID?
     var copiedFeedback = false
-    /// iCloud'dan not içeriği gelince editörün yeniden yüklenmesi için.
-    private(set) var cloudRevision = 0
 
-    /// Not içerikleri gözlem dışında tutulur: yazarken sekme çubuğu yeniden çizilmez.
-    @ObservationIgnored private var contents: [UUID: String] = [:]
-    @ObservationIgnored private var edited: [UUID: Date] = [:]
     @ObservationIgnored private let tasksFile = JSONFile<[TaskItem]>(folder: "doto", file: "tasks.json")
     @ObservationIgnored private let historyFile = JSONFile<[TaskItem]>(folder: "doto", file: "history.json")
+    /// Eski doto notları: artık yazılmaz (yedek olarak kalır), yalnızca bir kez writo'ya taşınır.
     @ObservationIgnored private let notesFile = JSONFile<[NoteItem]>(folder: "doto", file: "notes.json")
     @ObservationIgnored private let tasksSaver = Debouncer(delay: 0.3)
     @ObservationIgnored private let historySaver = Debouncer(delay: 0.3)
-    @ObservationIgnored private let notesSaver = Debouncer(delay: 0.6)
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     /// Açılıştan beri yerel değişiklik sayısı: iCloud'dan gelen veri yalnızca dokunulmamışsa uygulanır.
     @ObservationIgnored private var edits = 0
@@ -38,18 +31,9 @@ final class DotoStore {
     func start() {
         tasks = tasksFile.load() ?? []
         deleted = historyFile.load() ?? []
-        let loadedNotes = notesFile.load() ?? []
-        if loadedNotes.isEmpty {
-            notes = [NoteItem(title: "scratch")]
-            contents[notes[0].id] = ""
-        } else {
-            notes = loadedNotes.map { var note = $0; note.content = ""; return note }
-            for note in loadedNotes { contents[note.id] = note.content }
-        }
-        activeNoteID = notes.first?.id
         resetRepeating()
         reorder()
-        pullFromCloud()
+        syncFromCloud()
 
         let reset: @Sendable (Notification) -> Void = { _ in
             MainActor.assumeIsolated { DotoStore.shared.resetRepeating() }
@@ -63,32 +47,54 @@ final class DotoStore {
         }
     }
 
-    private func pullFromCloud() {
+    /// Açılışta ve iCloud'da doto değiştiğinde. Karşılaştırma sürerken yerel bir değişiklik olursa yerel kalır.
+    func syncFromCloud() {
+        let snapshot = edits
         tasksFile.pullFromCloud { value in
             MainActor.assumeIsolated {
                 let store = DotoStore.shared
-                guard store.edits == 0 else { return }
-                store.tasks = value
-                store.resetRepeating()
-                store.reorder()
+                guard store.edits == snapshot, !store.tasksSaver.isPending else { return false }
+                if value != store.tasks {
+                    store.tasks = value
+                    store.resetRepeating()
+                    store.reorder()
+                }
+                return true
             }
         }
         historyFile.pullFromCloud { value in
             MainActor.assumeIsolated {
                 let store = DotoStore.shared
-                guard store.edits == 0 else { return }
-                store.deleted = value
+                guard store.edits == snapshot, !store.historySaver.isPending else { return false }
+                if value != store.deleted { store.deleted = value }
+                return true
             }
         }
+    }
+
+    // MARK: Notların writo'ya taşınması (bir kez)
+
+    private static let notesMovedKey = "o.dotoNotesMovedToWrito"
+
+    /// writo yüklendikten sonra çağrılır. Boş olmayan doto notları writo'da yeni not olur; aynı metin zaten
+    /// writo'daysa atlanır. notes.json silinmez. iCloud'daki daha yeni kopya da gelirse onun notları da eklenir.
+    func moveNotesToWrito() {
+        guard !UserDefaults.standard.bool(forKey: Self.notesMovedKey) else { return }
+        importToWrito(notesFile.load() ?? [])
+        UserDefaults.standard.set(true, forKey: Self.notesMovedKey)
         notesFile.pullFromCloud { value in
             MainActor.assumeIsolated {
-                let store = DotoStore.shared
-                guard store.edits == 0, !value.isEmpty else { return }
-                store.notes = value.map { var note = $0; note.content = ""; return note }
-                store.contents = Dictionary(value.map { ($0.id, $0.content) }, uniquingKeysWith: { first, _ in first })
-                if !store.notes.contains(where: { $0.id == store.activeNoteID }) { store.activeNoteID = store.notes.first?.id }
-                store.cloudRevision += 1
+                DotoStore.shared.importToWrito(value)
+                return false
             }
+        }
+    }
+
+    private func importToWrito(_ notes: [NoteItem]) {
+        let writo = WritoStore.shared
+        for note in notes.sorted(by: { $0.createdAt < $1.createdAt }) {
+            guard let text = DotoLogic.writoText(for: note), !writo.containsNote(withText: text) else { continue }
+            writo.createNote(content: text, select: false)
         }
     }
 
@@ -112,14 +118,30 @@ final class DotoStore {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
         tasks[index].isCompleted.toggle()
         tasks[index].completedAt = tasks[index].isCompleted ? Date() : nil
-        if tasks[index].isCompleted { cancelReminders(id) } else { scheduleReminders(tasks[index]) }
+        if tasks[index].isCompleted {
+            cancelReminders(id)
+            PomoStore.shared.taskFinished(id)
+        } else {
+            scheduleReminders(tasks[index])
+        }
         reorder()
         saveTasks()
     }
 
+    /// pomo'da bu göreve bağlı bir odak oturumu tamamlandı.
+    func addFocus(_ id: UUID, seconds: TimeInterval) {
+        guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
+        tasks[index].focusSeconds = (tasks[index].focusSeconds ?? 0) + seconds
+        reorder()
+        saveTasks()
+    }
+
+    func task(_ id: UUID) -> TaskItem? { tasks.first { $0.id == id } }
+
     /// Silme geri alınabilir: görev geçmişe taşınır.
     func delete(_ id: UUID) {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
+        PomoStore.shared.taskFinished(id)
         deleted.insert(tasks.remove(at: index), at: 0)
         cancelReminders(id)
         reorder()
@@ -165,53 +187,6 @@ final class DotoStore {
 
     private func reorder() {
         ordered = DotoLogic.ordered(tasks)
-    }
-
-    // MARK: Notlar
-
-    func content(of id: UUID) -> String { contents[id] ?? "" }
-
-    func updateContent(_ id: UUID, _ text: String) {
-        contents[id] = text
-        edited[id] = Date()
-        saveNotes()
-    }
-
-    @discardableResult
-    func addNote() -> UUID {
-        let note = NoteItem(title: "note \(notes.count + 1)")
-        notes.append(note)
-        contents[note.id] = ""
-        activeNoteID = note.id
-        saveNotes()
-        return note.id
-    }
-
-    func rename(_ id: UUID, to title: String) {
-        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        notes[index].title = trimmed.isEmpty ? "note" : trimmed
-        notes[index].updatedAt = Date()
-        saveNotes()
-    }
-
-    func deleteNote(_ id: UUID) {
-        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
-        notes.remove(at: index)
-        contents[id] = nil
-        if notes.isEmpty {
-            let fresh = NoteItem(title: "scratch")
-            notes = [fresh]
-            contents[fresh.id] = ""
-        }
-        if activeNoteID == id { activeNoteID = notes[min(index, notes.count - 1)].id }
-        saveNotes()
-    }
-
-    func searchNotes(_ query: String) -> [NoteItem] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return notes }
-        return notes.filter { $0.title.localizedCaseInsensitiveContains(trimmed) || content(of: $0.id).localizedCaseInsensitiveContains(trimmed) }
     }
 
     // MARK: Dışa aktarma
@@ -267,28 +242,13 @@ final class DotoStore {
         historySaver.schedule { DotoStore.shared.historyFile.save(DotoStore.shared.deleted) }
     }
 
-    private func saveNotes() {
-        edits += 1
-        notesSaver.schedule { DotoStore.shared.writeNotes() }
-    }
-
-    private func writeNotes() {
-        notesFile.save(notes.map { note in
-            var note = note
-            note.content = contents[note.id] ?? ""
-            if let date = edited[note.id] { note.updatedAt = date }
-            return note
-        })
-    }
-
     func flush(force: Bool = false) {
         if force {
-            tasksSaver.cancel(); historySaver.cancel(); notesSaver.cancel()
+            tasksSaver.cancel(); historySaver.cancel()
             tasksFile.save(tasks)
             historyFile.save(deleted)
-            writeNotes()
         } else {
-            tasksSaver.flush(); historySaver.flush(); notesSaver.flush()
+            tasksSaver.flush(); historySaver.flush()
         }
     }
 }

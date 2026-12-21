@@ -11,6 +11,9 @@ struct WritoMeta: Identifiable, Equatable {
     let createdAt: Date
     var isArchived: Bool
 
+    /// Başka bir Mac'le aynı anda düzenlenince yanına açılan kopya.
+    var isConflictCopy: Bool { filename.contains("-cakisma-") }
+
     var displayTitle: String {
         if isCustom {
             let name = filename.hasSuffix(".md") ? String(filename.dropLast(3)) : filename
@@ -63,6 +66,8 @@ final class WritoStore {
     @ObservationIgnored private let highlightDebouncer = Debouncer(delay: 0.15)
     @ObservationIgnored private var hudTask: DispatchWorkItem?
     @ObservationIgnored private var loadStarted = false
+    /// Yalnızca iCloud'da olan, henüz inmemiş notların dosya adları.
+    var cloudPending: [String] = []
     /// writo henüz yüklenmemişken gelen dış notlar (ör. noto'dan); yükleme bitince eklenir.
     @ObservationIgnored private var pendingImports: [String] = []
 
@@ -105,15 +110,26 @@ final class WritoStore {
         let imports = pendingImports
         pendingImports.removeAll()
         for content in imports { createNote(content: content) }
+        DotoStore.shared.moveNotesToWrito()
     }
 
     /// iCloud'daki daha yeni sürümleri alır, yereli buluta yollar. Düzenlenmekte olan not ezilmez.
     func reconcileCloud() {
+        guard loadStarted else { return }
         let vault = self.vault
-        vault.scanCloud { files in
-            guard !files.isEmpty else { return }
+        vault.scanCloud { scan in
+            let pending = scan.pending
+            let images = scan.imagesPulled
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let store = WritoStore.shared
+                    if store.cloudPending != pending { store.cloudPending = pending }
+                    if images > 0 { NotificationCenter.default.post(name: .writoImagesChanged, object: nil) }
+                }
+            }
+            guard !scan.files.isEmpty else { return }
             ioQueue.async {
-                let changes = vault.apply(files)
+                let changes = vault.apply(scan.files)
                 guard !changes.isEmpty else { return }
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { WritoStore.shared.merge(changes) }
@@ -122,11 +138,25 @@ final class WritoStore {
         }
     }
 
+    private func keepAsConflict(_ entry: NoteVault.Entry) {
+        let vault = self.vault
+        ioQueue.async {
+            let copy = vault.createConflictCopy(content: entry.content, of: entry.filename, archived: entry.isArchived)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { WritoStore.shared.merge([NoteVault.CloudChange(id: copy.id, isNew: true, entry: copy)]) }
+            }
+        }
+    }
+
     private func merge(_ changes: [NoteVault.CloudChange]) {
         var reloadActive = false
         for change in changes {
             let entry = change.entry
-            if dirty.contains(entry.id) { continue }
+            if dirty.contains(entry.id), !change.isNew {
+                // Bu notta kaydedilmemiş yazı var: o kalır, diğer Mac'in sürümü yanına ayrı not olur.
+                keepAsConflict(entry)
+                continue
+            }
             contents[entry.id] = entry.content
             counts[entry.id] = (WritoText.charCount(entry.content), WritoText.wordCount(entry.content))
             let meta = WritoMeta(id: entry.id, filename: entry.filename, title: WritoText.title(of: entry.content), isCustom: entry.isCustom, createdAt: entry.createdAt, isArchived: entry.isArchived)
@@ -222,7 +252,13 @@ final class WritoStore {
         createNote(content: content)
     }
 
-    func createNote(title: String? = nil, content initial: String? = nil) {
+    /// Aynı metne (baş/son boşluklar hariç) sahip bir not zaten var mı (arşiv dahil).
+    func containsNote(withText text: String) -> Bool {
+        let target = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return contents.values.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines) == target }
+    }
+
+    func createNote(title: String? = nil, content initial: String? = nil, select shouldSelect: Bool = true) {
         flushActive()
         let id = UUID()
         var content = initial ?? ""
@@ -232,8 +268,10 @@ final class WritoStore {
         let base = WritoText.slug(WritoText.title(of: content)) + ".md"
         metas.insert(WritoMeta(id: id, filename: base, title: WritoText.title(of: content), isCustom: false, createdAt: Date(), isArchived: false), at: 0)
         recountTotals()
-        if isViewingArchive { isViewingArchive = false }
-        query = ""
+        if shouldSelect {
+            if isViewingArchive { isViewingArchive = false }
+            query = ""
+        }
         refilter()
         let vault = self.vault
         ioQueue.async {
@@ -242,6 +280,7 @@ final class WritoStore {
                 MainActor.assumeIsolated { WritoStore.shared.applyRenames([(id, filename)]) }
             }
         }
+        guard shouldSelect else { return }
         select(id)
         editorFocusToken += 1
     }
@@ -344,6 +383,33 @@ final class WritoStore {
     }
 
     // MARK: Görünüm
+
+    /// Resimlerin göreli yollarının çözüldüğü kök (Writo klasörü).
+    var imagesRoot: URL { vault.dir }
+
+    /// Yapıştırılan/bırakılan resmi images/ altına yazar; editör veriyi zaten bellekte tutuyor.
+    func saveImage(_ data: Data, name: String) {
+        let vault = self.vault
+        ioQueue.async {
+            vault.saveImage(data, name: name)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { WritoImages.shared.unprime("images/\(name)") }
+            }
+        }
+    }
+
+    /// ⌘K'dan: notu açar (arşivdeyse arşiv görünümüne geçer) ve aranan kelimeleri editörde vurgular.
+    func reveal(_ id: UUID, highlighting words: String) {
+        load()
+        guard let meta = metas.first(where: { $0.id == id }) else { return }
+        flushActive()
+        if meta.isArchived != isViewingArchive { isViewingArchive = meta.isArchived }
+        query = ""
+        refilter()
+        select(id)
+        highlightDebouncer.cancel()
+        highlightQuery = words
+    }
 
     func toggleArchiveView() {
         flushActive()

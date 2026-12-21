@@ -54,6 +54,7 @@ struct WritoEditor: NSViewRepresentable {
         coordinator.textView = textView
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(coordinator, selector: #selector(Coordinator.didScroll(_:)), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        NotificationCenter.default.addObserver(coordinator, selector: #selector(Coordinator.imagesChanged(_:)), name: .writoImagesChanged, object: nil)
         return scroll
     }
 
@@ -107,6 +108,8 @@ struct WritoEditor: NSViewRepresentable {
             textView.undoManager?.removeAllActions()
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             textView.scroll(.zero)
+            textView.refreshImages()
+            textView.setNeedsImageRefresh()
             textView.resetFocus()
             isLoading = false
         }
@@ -114,13 +117,19 @@ struct WritoEditor: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard !isLoading, let textView, let id = documentID else { return }
             WritoStore.shared.editorChanged(id, textView.string)
+            textView.refreshImages()
             textView.followCaret()
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !isLoading, let textView else { return }
             textView.updateFocus()
+            textView.updateTypingAttributesForCaret()
             if textView.isTypewriter { textView.followCaret() }
+        }
+
+        @objc func imagesChanged(_ notification: Notification) {
+            textView?.setNeedsImageRefresh()
         }
 
         @objc func didScroll(_ notification: Notification) {
@@ -144,9 +153,16 @@ final class EditorScrollView: NSScrollView {
         didSet { if typewriter != oldValue { updateInsets() } }
     }
 
+    private var lastHeight: CGFloat = 0
+
     override func tile() {
         super.tile()
         updateInsets()
+        // Pencere yüksekliği değişince sığdır modundaki uzun resimlerin sınırı da değişir.
+        if contentSize.height != lastHeight {
+            lastHeight = contentSize.height
+            editor?.setNeedsImageRefresh()
+        }
     }
 
     func updateInsets() {
@@ -159,6 +175,7 @@ final class EditorScrollView: NSScrollView {
         if editor.textContainerInset != inset {
             editor.textContainerInset = inset
             editor.minSize = NSSize(width: 0, height: size.height)
+            editor.setNeedsImageRefresh()
         }
     }
 }
@@ -182,6 +199,18 @@ final class EditorTextView: NSTextView {
     private var focusedParagraph: NSRange?
     private var hasHighlights = false
 
+    // Resimler (WritoImages.swift)
+    var imageViews: [WritoImageView] = []
+    var hasImageLines = false
+    var imageRefreshScheduled = false
+    var quickLookURL: URL?
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if widthChanged { setNeedsImageRefresh() }
+    }
+
     // MARK: Daktilo modu
 
     func setTypewriter(_ on: Bool) {
@@ -194,6 +223,7 @@ final class EditorTextView: NSTextView {
             updateFocus()
             DispatchQueue.main.async { [weak self] in self?.followCaret(animated: false) }
         }
+        updateImageDimming()
     }
 
     func resetFocus() {
@@ -211,6 +241,7 @@ final class EditorTextView: NSTextView {
         let full = NSRange(location: 0, length: text.length)
         layoutManager.addTemporaryAttribute(.foregroundColor, value: Ink.dim, forCharacterRange: full)
         layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: paragraph)
+        updateImageDimming()
     }
 
     /// Daktilo modunda imleci dikeyde ortada tutar.
@@ -266,8 +297,24 @@ final class EditorTextView: NSTextView {
 
     // MARK: Davranış
 
+    /// Resim varsa resim (kendi satırına, images/ altına), yoksa düz metin.
     override func paste(_ sender: Any?) {
+        if insertImages(from: .general, at: selectedRange()) { return }
         pasteAsPlainText(sender)
+    }
+
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        super.readablePasteboardTypes + [.fileURL, .png, .tiff]
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let pasteboard = sender.draggingPasteboard
+        if isEditable, !WritoImages.incoming(from: pasteboard).isEmpty {
+            let index = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
+            window?.makeFirstResponder(self)
+            return insertImages(from: pasteboard, at: NSRange(location: index, length: 0))
+        }
+        return super.performDragOperation(sender)
     }
 
     override var acceptsFirstResponder: Bool { true }

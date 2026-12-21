@@ -1,3 +1,4 @@
+import CoreServices
 import Foundation
 
 /// Yerel disk işleri bu seri kuyruktadır (hızlı). Ana thread ne diske ne iCloud'a bekler.
@@ -51,7 +52,8 @@ public final class CloudMirror: @unchecked Sendable {
     public static let shared = CloudMirror()
 
     enum Operation {
-        case write(String, Data)
+        /// Tarih verilirse bulut kopyasının değişiklik tarihi yerelinkine eşitlenir (gereksiz geri çekmeyi önler).
+        case write(String, Data, Date?)
         case move(String, String)
         case remove(String)
     }
@@ -68,8 +70,8 @@ public final class CloudMirror: @unchecked Sendable {
     private var journalURL: URL { OPaths.localDir("o").appendingPathComponent("cloud-journal.json") }
 
     /// `path`: iCloud Drive köküne göre yol, ör. "writo/.archive/not.md".
-    public func write(_ data: Data, to path: String) {
-        enqueue(.write(path, data))
+    public func write(_ data: Data, to path: String, date: Date? = nil) {
+        enqueue(.write(path, data, date))
     }
 
     public func move(_ from: String, to: String) {
@@ -138,8 +140,8 @@ public final class CloudMirror: @unchecked Sendable {
             persistJournal()
         }
         // Aynı dosyaya art arda yazımlar tek yazıma iner (yazarken iCloud'a her tuşta gitmez).
-        if case let .write(path, data) = operation, case let .write(lastPath, _)? = operations.last, lastPath == path {
-            operations[operations.count - 1] = .write(path, data)
+        if case let .write(path, data, date) = operation, case let .write(lastPath, _, _)? = operations.last, lastPath == path {
+            operations[operations.count - 1] = .write(path, data, date)
         } else {
             operations.append(operation)
         }
@@ -175,10 +177,12 @@ public final class CloudMirror: @unchecked Sendable {
         guard let root = OPaths.cloudRoot else { return }
         let fm = FileManager.default
         switch operation {
-        case let .write(path, data):
+        case let .write(path, data, date):
             let url = root.appendingPathComponent(path)
             try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
+            if (try? data.write(to: url, options: .atomic)) != nil, let date {
+                try? fm.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+            }
         case let .move(from, to):
             let source = root.appendingPathComponent(from)
             let target = root.appendingPathComponent(to)
@@ -212,37 +216,59 @@ public struct JSONFile<Value: Codable & Sendable>: Sendable {
         return try? JSONDecoder().decode(Value.self, from: data)
     }
 
-    /// iCloud kopyası yereldekinden yeniyse ana thread'de `apply` çağrılır; yerel daha yeniyse iCloud güncellenir.
-    public func pullFromCloud(_ apply: @escaping @Sendable (Value) -> Void) {
-        let local = localURL
-        let path = cloudPath
-        CloudMirror.shared.run {
-            guard let root = OPaths.cloudRoot else { return }
-            let cloud = root.appendingPathComponent(path)
-            let localDate = OPaths.modificationDate(local)
-            guard let cloudDate = OPaths.modificationDate(cloud) else {
-                if localDate != nil, let data = try? Data(contentsOf: local) { CloudMirror.shared.write(data, to: path) }
-                return
-            }
-            if let localDate, localDate.timeIntervalSince(cloudDate) >= -1 {
-                if localDate.timeIntervalSince(cloudDate) > 1, let data = try? Data(contentsOf: local) {
-                    CloudMirror.shared.write(data, to: path)
-                }
-                return
-            }
-            guard OPaths.isReadable(cloud), let data = try? Data(contentsOf: cloud),
-                  let value = try? JSONDecoder().decode(Value.self, from: data) else { return }
-            DispatchQueue.main.async { apply(value) }
+    /// iCloud kopyası yereldekinden yeniyse ana thread'de `apply` çağrılır. `apply` true dönerse (veri kabul
+    /// edildiyse) yerel kopya bulutunkine eşitlenir; false (ör. yazılmamış yerel değişiklik var) ise yerel kalır.
+    /// Yerel daha yeniyse ya da bulutta yoksa iCloud güncellenir.
+    public func pullFromCloud(_ apply: @escaping @Sendable (Value) -> Bool) {
+        CloudSync.pull(local: localURL, path: cloudPath) { data in
+            guard let value = try? JSONDecoder().decode(Value.self, from: data) else { return nil }
+            return { apply(value) }
         }
     }
 
     /// Kodlama çağıran thread'de (küçük veriler); yerel yazım ioQueue'da, iCloud yazımı yansıma kuyruğunda.
     public func save(_ value: Value) {
         guard let data = try? JSONEncoder().encode(value) else { return }
-        let folder = self.folder, file = self.file, path = cloudPath
+        CloudSync.save(data, local: localURL, path: cloudPath)
+    }
+}
+
+/// JSONFile ve TextFile'ın ortak eşitleme kuralları.
+enum CloudSync {
+    static func save(_ data: Data, local: URL, path: String) {
         ioQueue.async {
-            try? data.write(to: OPaths.localDir(folder).appendingPathComponent(file), options: .atomic)
-            CloudMirror.shared.write(data, to: path)
+            guard (try? data.write(to: local, options: .atomic)) != nil else { return }
+            CloudMirror.shared.write(data, to: path, date: OPaths.modificationDate(local))
+        }
+    }
+
+    /// `prepare` iCloud kuyruğunda çalışır, veriyi çözer ve ana thread'de çalışacak kabul kapanışını döndürür.
+    static func pull(local: URL, path: String, prepare: @escaping @Sendable (Data) -> (@Sendable () -> Bool)?) {
+        CloudMirror.shared.run {
+            // Sırada bekleyen yerel yazımlar önce bitsin: tarih karşılaştırması güncel olsun.
+            ioQueue.sync {}
+            guard let root = OPaths.cloudRoot else { return }
+            let cloud = root.appendingPathComponent(path)
+            let localDate = OPaths.modificationDate(local)
+            guard let cloudDate = OPaths.modificationDate(cloud) else {
+                if let localDate, let data = try? Data(contentsOf: local) { CloudMirror.shared.write(data, to: path, date: localDate) }
+                return
+            }
+            if let localDate, localDate.timeIntervalSince(cloudDate) >= -1 {
+                if localDate.timeIntervalSince(cloudDate) > 1, let data = try? Data(contentsOf: local) {
+                    CloudMirror.shared.write(data, to: path, date: localDate)
+                }
+                return
+            }
+            guard OPaths.isReadable(cloud), let data = try? Data(contentsOf: cloud), let accept = prepare(data) else { return }
+            DispatchQueue.main.async {
+                guard accept() else { return }
+                ioQueue.async {
+                    if (try? data.write(to: local, options: .atomic)) != nil {
+                        try? FileManager.default.setAttributes([.modificationDate: cloudDate], ofItemAtPath: local.path)
+                    }
+                }
+            }
         }
     }
 }
@@ -265,36 +291,84 @@ public struct TextFile: Sendable {
         try? String(contentsOf: localURL, encoding: .utf8)
     }
 
-    /// iCloud kopyası yereldekinden yeniyse ana thread'de `apply` çağrılır; yerel daha yeniyse iCloud güncellenir.
-    public func pullFromCloud(_ apply: @escaping @Sendable (String) -> Void) {
-        let local = localURL
-        let path = cloudPath
-        CloudMirror.shared.run {
-            guard let root = OPaths.cloudRoot else { return }
-            let cloud = root.appendingPathComponent(path)
-            let localDate = OPaths.modificationDate(local)
-            guard let cloudDate = OPaths.modificationDate(cloud) else {
-                if localDate != nil, let data = try? Data(contentsOf: local) { CloudMirror.shared.write(data, to: path) }
-                return
-            }
-            if let localDate, localDate.timeIntervalSince(cloudDate) >= -1 {
-                if localDate.timeIntervalSince(cloudDate) > 1, let data = try? Data(contentsOf: local) {
-                    CloudMirror.shared.write(data, to: path)
-                }
-                return
-            }
-            guard OPaths.isReadable(cloud), let text = try? String(contentsOf: cloud, encoding: .utf8) else { return }
-            DispatchQueue.main.async { apply(text) }
+    /// JSONFile.pullFromCloud ile aynı: `apply` true dönerse yerel kopya bulutunkine eşitlenir.
+    public func pullFromCloud(_ apply: @escaping @Sendable (String) -> Bool) {
+        CloudSync.pull(local: localURL, path: cloudPath) { data in
+            guard let text = String(data: data, encoding: .utf8) else { return nil }
+            return { apply(text) }
         }
     }
 
     /// Yerel yazım ioQueue'da, iCloud yazımı yansıma kuyruğunda.
     public func save(_ text: String) {
-        let data = Data(text.utf8)
-        let folder = self.folder, file = self.file, path = cloudPath
-        ioQueue.async {
-            try? data.write(to: OPaths.localDir(folder).appendingPathComponent(file), options: .atomic)
-            CloudMirror.shared.write(data, to: path)
+        CloudSync.save(Data(text.utf8), local: localURL, path: cloudPath)
+    }
+}
+
+/// Kararlı içerik özeti (FNV-1a, 64 bit): Hasher'ın aksine açılıştan açılışa değişmez.
+public func contentDigest(_ data: Data) -> String {
+    var hash: UInt64 = 0xcbf29ce484222325
+    for byte in data {
+        hash ^= UInt64(byte)
+        hash = hash &* 0x100000001b3
+    }
+    return String(hash, radix: 16)
+}
+
+/// iCloud Drive klasörlerini FSEvents ile izler: dosya okumaz, iCloud'u beklemez. Kendi yazımlarımız
+/// (IgnoreSelf) yok sayılır; yalnızca iCloud'un getirdiği (başka Mac'teki) değişiklikler bildirilir.
+public final class CloudWatcher: @unchecked Sendable {
+    private let folders: [String]
+    private let handler: @Sendable (Set<String>) -> Void
+    private let queue = DispatchQueue(label: "family-o.watch", qos: .utility)
+    private var stream: FSEventStreamRef?
+    private var rootPath = ""
+
+    public init(folders: [String], handler: @escaping @Sendable (Set<String>) -> Void) {
+        self.folders = folders
+        self.handler = handler
+    }
+
+    public func start(latency: TimeInterval = 1) {
+        guard stream == nil, let root = OPaths.cloudRoot else { return }
+        rootPath = root.standardizedFileURL.path
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
+        let callback: FSEventStreamCallback = { _, info, count, paths, _, _ in
+            guard let info else { return }
+            let watcher = Unmanaged<CloudWatcher>.fromOpaque(info).takeUnretainedValue()
+            let list = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
+            watcher.handle(Array(list.prefix(count)))
+        }
+        let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagIgnoreSelf | kFSEventStreamCreateFlagUseCFTypes)
+        guard let created = FSEventStreamCreate(nil, callback, &context, [rootPath] as CFArray,
+                                                FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency, flags) else { return }
+        FSEventStreamSetDispatchQueue(created, queue)
+        FSEventStreamStart(created)
+        stream = created
+    }
+
+    /// Olay yollarını izlenen klasör adlarına indirger (test edilebilir).
+    func folders(for paths: [String]) -> Set<String> {
+        var changed = Set<String>()
+        for raw in paths {
+            let path = raw.hasSuffix("/") ? raw : raw + "/"
+            for folder in folders where path.hasPrefix(rootPath + "/" + folder + "/") {
+                changed.insert(folder)
+            }
+        }
+        return changed
+    }
+
+    private func handle(_ paths: [String]) {
+        let changed = folders(for: paths)
+        if !changed.isEmpty { handler(changed) }
+    }
+
+    deinit {
+        if let stream {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
         }
     }
 }

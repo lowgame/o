@@ -186,13 +186,125 @@ final class CloudMirrorTests: XCTestCase {
         // Başka bir Mac'ten daha yeni kopya geldi.
         try JSONEncoder().encode(["bulut"]).write(to: cloudFile)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: cloudFile.path)
-        let pulled = expectation(description: "pull")
+        let rejected = expectation(description: "reddedilen")
         file.pullFromCloud { value in
             XCTAssertEqual(value, ["bulut"])
-            pulled.fulfill()
+            rejected.fulfill()
+            return false
         }
-        wait(for: [pulled], timeout: 3)
-        XCTAssertEqual(file.load(), ["yerel"], "yerel dosya, store uygulayana kadar değişmez")
+        wait(for: [rejected], timeout: 3)
+        ioQueue.sync {}
+        XCTAssertEqual(file.load(), ["yerel"], "store kabul etmezse yerel dosya değişmez")
+
+        let accepted = expectation(description: "kabul")
+        file.pullFromCloud { _ in
+            accepted.fulfill()
+            return true
+        }
+        wait(for: [accepted], timeout: 3)
+        ioQueue.sync {}
+        XCTAssertEqual(file.load(), ["bulut"], "kabul edilince yerel kopya bulutunkine eşitlenir")
+    }
+
+    func testSyncResolution() {
+        let early = Date(timeIntervalSince1970: 100), late = Date(timeIntervalSince1970: 200)
+        XCTAssertEqual(NoteVault.resolve(base: nil, local: "a", cloud: "b", localDate: early, cloudDate: late), .pull)
+        XCTAssertEqual(NoteVault.resolve(base: nil, local: "a", cloud: "b", localDate: late, cloudDate: early), .push)
+        XCTAssertEqual(NoteVault.resolve(base: "a", local: "a", cloud: "b", localDate: late, cloudDate: early), .pull, "yalnız bulut değişti")
+        XCTAssertEqual(NoteVault.resolve(base: "b", local: "a", cloud: "b", localDate: early, cloudDate: late), .push, "yalnız yerel değişti")
+        XCTAssertEqual(NoteVault.resolve(base: "c", local: "a", cloud: "b", localDate: early, cloudDate: late), .conflict)
+    }
+
+    func testNoteVaultKeepsBothVersionsOnConflict() throws {
+        let local = root.appendingPathComponent("local/Writo")
+        try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+        let vault = NoteVault(dir: local, useCloud: true)
+        let id = UUID()
+        let name = ioQueue.sync { vault.create(id: id, content: "Ortak\n\nilk") }
+        XCTAssertTrue(CloudMirror.shared.wait(timeout: 2))
+        XCTAssertTrue(CloudMirror.shared.wait(timeout: 2))
+
+        // İki Mac de son eşitlemeden sonra aynı notu değiştirdi.
+        let localFile = local.appendingPathComponent(name)
+        let cloudFile = cloud.appendingPathComponent("writo/\(name)")
+        try "Ortak\n\nyerel".write(to: localFile, atomically: true, encoding: .utf8)
+        try "Ortak\n\nbulut".write(to: cloudFile, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(30)], ofItemAtPath: localFile.path)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: cloudFile.path)
+
+        let scanned = expectation(description: "scan")
+        nonisolated(unsafe) var files: [NoteVault.CloudFile] = []
+        vault.scanCloud { result in
+            files = result.files
+            scanned.fulfill()
+        }
+        wait(for: [scanned], timeout: 3)
+        XCTAssertEqual(files.map(\.isConflict), [true])
+        let changes = ioQueue.sync { vault.apply(files) }
+        XCTAssertEqual(changes.count, 1)
+        XCTAssertTrue(changes[0].isNew)
+        XCTAssertTrue(changes[0].entry.filename.hasPrefix("ortak-cakisma-"))
+        XCTAssertEqual(changes[0].entry.content, "Ortak\n\nbulut")
+        XCTAssertEqual(try String(contentsOf: localFile, encoding: .utf8), "Ortak\n\nyerel", "yerel sürüm yerinde kalır")
+        XCTAssertTrue(CloudMirror.shared.wait(timeout: 2))
+        XCTAssertEqual(try String(contentsOf: cloudFile, encoding: .utf8), "Ortak\n\nyerel", "bulutta da yerel sürüm asıl ada yazılır")
+        XCTAssertEqual(try String(contentsOf: cloud.appendingPathComponent("writo/\(changes[0].entry.filename)"), encoding: .utf8), "Ortak\n\nbulut")
+    }
+
+    func testMarkdownImageScanAndWrite() {
+        let text = "Başlık\n![kedi](images/a.png)\nmetin ![satır içi](x.png) kalır\n  ![](<images/b c.jpg> \"width=50%\")  \n![](images/c.png \"ipucu\")" as NSString
+        let images = MarkdownImage.scan(text)
+        XCTAssertEqual(images.map(\.path), ["images/a.png", "images/b c.jpg", "images/c.png"])
+        XCTAssertEqual(images.map(\.alt), ["kedi", "", ""])
+        XCTAssertEqual(images.map(\.widthPercent), [nil, 50, nil])
+        XCTAssertEqual(text.substring(with: images[0].range), "![kedi](images/a.png)")
+        XCTAssertEqual(MarkdownImage.markdown(alt: "", path: "images/b c.jpg", widthPercent: 50), "![](<images/b c.jpg> \"width=50%\")")
+        XCTAssertEqual(MarkdownImage.markdown(alt: "kedi", path: "images/a.png", widthPercent: nil), "![kedi](images/a.png)")
+        XCTAssertEqual(MarkdownImage.scan("düz metin" as NSString), [])
+    }
+
+    func testMarkdownImageSizing() {
+        let natural = CGSize(width: 1440, height: 900)
+        XCTAssertEqual(MarkdownImage.displaySize(natural: natural, column: 700, widthPercent: nil), CGSize(width: 700, height: 438))
+        XCTAssertEqual(MarkdownImage.displaySize(natural: CGSize(width: 120, height: 60), column: 700, widthPercent: nil), CGSize(width: 120, height: 60), "küçük resim büyütülmez")
+        XCTAssertEqual(MarkdownImage.displaySize(natural: CGSize(width: 120, height: 60), column: 700, widthPercent: 50), CGSize(width: 350, height: 175), "yüzde seçildiyse tam o genişlik")
+        XCTAssertEqual(MarkdownImage.displaySize(natural: CGSize(width: 1200, height: 1600), column: 600, widthPercent: nil, maxHeight: 400), CGSize(width: 300, height: 400), "uzun fotoğraf görünür yüksekliğe sığar")
+        XCTAssertEqual(MarkdownImage.displaySize(natural: CGSize(width: 1200, height: 1600), column: 600, widthPercent: 100, maxHeight: 400), CGSize(width: 600, height: 800), "yüzde seçildiyse sınır yok")
+        XCTAssertEqual(MarkdownImage.snap(width: 352, column: 700, fitWidth: 700), 50)
+        XCTAssertNil(MarkdownImage.snap(width: 695, column: 700, fitWidth: 700), "sığdır genişliğine yakın")
+        XCTAssertEqual(MarkdownImage.snap(width: 640, column: 700, fitWidth: 300), 100)
+        XCTAssertTrue(MarkdownImage.newFilename(ext: "JPEG").hasSuffix(".jpeg"))
+    }
+
+    func testSearchRankAndSnippet() {
+        XCTAssertEqual(SearchRank.score(title: "Haftalık rapor", body: "", query: "haftalik"), 0)
+        XCTAssertEqual(SearchRank.score(title: "Yeni haftalık rapor", body: "", query: "rapor"), 1)
+        XCTAssertEqual(SearchRank.score(title: "Toplantı", body: "bütçe ve rapor", query: "rapor bütçe"), 2)
+        XCTAssertNil(SearchRank.score(title: "Toplantı", body: "bütçe", query: "rapor"))
+        XCTAssertNil(SearchRank.score(title: "x", body: "y", query: "   "))
+        let body = "başlık\n" + String(repeating: "a ", count: 60) + "önemli kelime burada " + String(repeating: "b ", count: 60)
+        let snippet = SearchRank.snippet(body, query: "kelime")
+        XCTAssertTrue(snippet.contains("kelime"))
+        XCTAssertTrue(snippet.hasPrefix("…") && snippet.hasSuffix("…"))
+        XCTAssertLessThanOrEqual(snippet.count, 66)
+        XCTAssertEqual(SearchRank.snippet("kısa satır\nikinci", query: "ikinci"), "ikinci")
+    }
+
+    func testTaskTitleFromNoteLine() {
+        XCTAssertEqual(DotoLogic.taskTitle(fromLine: "  - [ ] süt al  "), "süt al")
+        XCTAssertEqual(DotoLogic.taskTitle(fromLine: "* fatura öde"), "fatura öde")
+        XCTAssertEqual(DotoLogic.taskTitle(fromLine: "2. raporu gönder"), "raporu gönder")
+        XCTAssertEqual(DotoLogic.taskTitle(fromLine: "## başlık"), "başlık")
+        XCTAssertEqual(DotoLogic.taskTitle(fromLine: "-1 derece"), "-1 derece")
+        XCTAssertEqual(DotoLogic.taskTitle(fromLine: "   "), "")
+    }
+
+    func testDotoNotesBecomeWritoText() {
+        XCTAssertNil(DotoLogic.writoText(for: NoteItem(title: "scratch", content: "  \n ")))
+        XCTAssertEqual(DotoLogic.writoText(for: NoteItem(title: "scratch", content: "süt al\n")), "süt al\n")
+        XCTAssertEqual(DotoLogic.writoText(for: NoteItem(title: "note 3", content: "bir")), "bir\n")
+        XCTAssertEqual(DotoLogic.writoText(for: NoteItem(title: "Fikirler", content: "bir\niki")), "Fikirler\n\nbir\niki\n")
+        XCTAssertEqual(DotoLogic.writoText(for: NoteItem(title: "Fikirler", content: "# fikirler\nbir")), "# fikirler\nbir\n")
     }
 
     func testTextFileMirrorsAndPullsNewerCloudCopy() throws {
@@ -211,6 +323,7 @@ final class CloudMirrorTests: XCTestCase {
         file.pullFromCloud { text in
             XCTAssertEqual(text, "diğer Mac")
             pulled.fulfill()
+            return true
         }
         wait(for: [pulled], timeout: 3)
     }
@@ -228,7 +341,7 @@ final class CloudMirrorTests: XCTestCase {
         let scanned = expectation(description: "scan")
         nonisolated(unsafe) var files: [NoteVault.CloudFile] = []
         vault.scanCloud { result in
-            files = result
+            files = result.files
             scanned.fulfill()
         }
         wait(for: [scanned], timeout: 3)
