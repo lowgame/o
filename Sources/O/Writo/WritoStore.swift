@@ -34,6 +34,8 @@ final class WritoStore {
     private(set) var selectedID: UUID?
     private(set) var isViewingArchive = false
     var sidebarVisible = true
+    /// Markdown önizlemesi açık mı (pencere başına tek durum; yeni not her zaman yazma modunda açılır).
+    var previewing = false
     var searchFocusToken = 0
     var editorFocusToken = 0
     private(set) var hud: HUDKind?
@@ -281,6 +283,7 @@ final class WritoStore {
             }
         }
         guard shouldSelect else { return }
+        previewing = false
         select(id)
         editorFocusToken += 1
     }
@@ -420,6 +423,12 @@ final class WritoStore {
 
     func toggleSidebar() {
         sidebarVisible.toggle()
+    }
+
+    func togglePreview() {
+        guard selected != nil || previewing else { return }
+        previewing.toggle()
+        if !previewing { editorFocusToken += 1 }
     }
 
     func toggleTypewriter() {

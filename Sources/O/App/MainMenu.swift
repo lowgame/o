@@ -43,6 +43,7 @@ final class MainMenu: NSObject, NSMenuItemValidation {
         let view = submenu(in: main, "Görünüm")
         view.addItem(item("Kenar Çubuğu", #selector(toggleSidebar), key: "b"))
         view.addItem(item("Daktilo Modu", #selector(toggleTypewriter), key: "t"))
+        view.addItem(item("Önizleme", #selector(togglePreview), key: "r"))
         view.addItem(item("Arşiv", #selector(toggleArchive), key: "l", mods: [.command, .shift]))
         view.addItem(.separator())
         view.addItem(item("Temayı Değiştir", #selector(cycleTheme), key: "d"))
@@ -93,6 +94,9 @@ final class MainMenu: NSObject, NSMenuItemValidation {
         case #selector(toggleSidebar):
             item.state = store.sidebarVisible ? .on : .off
             return writo
+        case #selector(togglePreview):
+            item.state = store.previewing ? .on : .off
+            return writo && (store.selected != nil || store.previewing)
         case #selector(toggleArchive):
             item.state = store.isViewingArchive ? .on : .off
             return writo
@@ -111,6 +115,7 @@ final class MainMenu: NSObject, NSMenuItemValidation {
     @objc func deleteForever() { WritoStore.shared.deleteSelectedForever() }
     @objc func toggleSidebar() { WritoStore.shared.toggleSidebar() }
     @objc func toggleTypewriter() { WritoStore.shared.toggleTypewriter() }
+    @objc func togglePreview() { WritoStore.shared.togglePreview() }
     @objc func toggleArchive() { WritoStore.shared.toggleArchiveView() }
     @objc func cycleTheme() { Settings.shared.cycleTheme() }
 

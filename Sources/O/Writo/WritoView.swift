@@ -239,15 +239,23 @@ private struct WritoColumn: View {
             }
             if let meta = store.selected {
                 ZStack(alignment: .bottomTrailing) {
+                    // Editör önizlemede de yerinde kalır (imleç, kaydırma, geri al korunur); yalnızca gizlenir.
                     WritoEditor(
                         documentID: meta.id,
-                        isEditable: !meta.isArchived,
+                        isEditable: !meta.isArchived && !store.previewing,
                         typewriter: settings.typewriter,
                         highlight: store.highlightQuery,
                         focusToken: store.editorFocusToken
                     )
+                    .opacity(store.previewing ? 0 : 1)
+                    .allowsHitTesting(!store.previewing)
+                    if store.previewing {
+                        WritoPreview(documentID: meta.id, text: store.content(of: meta.id))
+                            .transition(.opacity)
+                    }
                     WritoScrollBadge(store: store, settings: settings)
                 }
+                .animation(Motion.spring, value: store.previewing)
             } else if !store.isViewingArchive && store.isLoaded {
                 Button { store.createNote() } label: {
                     Text("⌘N")
@@ -302,6 +310,8 @@ private struct WritoHeader: View {
                             confirm($archiveArmed) { store.archiveSelected() }
                         }
                     }
+                    Text("•").foregroundStyle(Color.oHairline)
+                    iconButton(store.previewing ? "eye.fill" : "eye", armed: store.previewing, help: nil) { store.togglePreview() }
                 }
                 .font(Typeface.mono(11))
             } else {
@@ -371,7 +381,7 @@ private struct WritoHeader: View {
         }
     }
 
-    private func iconButton(_ symbol: String, armed: Bool, help: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ symbol: String, armed: Bool, help: String?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 11))
@@ -381,7 +391,7 @@ private struct WritoHeader: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .help(help ?? "")
     }
 }
 

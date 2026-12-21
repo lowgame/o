@@ -95,7 +95,7 @@ Paste a screenshot, or drag images in from Finder or Photos. They appear in the 
 | `space` `1` `2` `⌘R` `H` | Start/pause, focus, rest, reset, history | pomo |
 | `⌘↩` | Send the page to writo as a new note | noto |
 | `⇧⌘↩` | Turn the line(s) under the cursor into doto tasks | noto |
-| `⌘N` `⌘F` `⌘B` `⌘T` | New note, search, sidebar, typewriter mode | writo |
+| `⌘N` `⌘F` `⌘B` `⌘T` `⌘R` | New note, search, sidebar, typewriter mode, rendered preview | writo |
 | `⌘⌫` `⌥⌘Z` `⇧⌘L` `⇧⌘⌫` | Archive, undo archive, archive view, delete forever | writo |
 | `⌘D` | Cycle theme | writo |
 | `⌘V`, drag and drop | Add images | writo |
