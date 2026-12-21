@@ -247,6 +247,58 @@ public struct JSONFile<Value: Codable & Sendable>: Sendable {
     }
 }
 
+/// Tek bir düz metin dosyası (ör. noto/noto.md): yerel kopya + iCloud yansıması, JSONFile ile aynı kurallar.
+public struct TextFile: Sendable {
+    public let folder: String
+    public let file: String
+
+    public init(folder: String, file: String) {
+        self.folder = folder
+        self.file = file
+    }
+
+    public var localURL: URL { OPaths.localDir(folder).appendingPathComponent(file) }
+    private var cloudPath: String { "\(folder)/\(file)" }
+
+    /// Yalnızca yerel dosya: ana thread'de güvenle çağrılabilir.
+    public func load() -> String? {
+        try? String(contentsOf: localURL, encoding: .utf8)
+    }
+
+    /// iCloud kopyası yereldekinden yeniyse ana thread'de `apply` çağrılır; yerel daha yeniyse iCloud güncellenir.
+    public func pullFromCloud(_ apply: @escaping @Sendable (String) -> Void) {
+        let local = localURL
+        let path = cloudPath
+        CloudMirror.shared.run {
+            guard let root = OPaths.cloudRoot else { return }
+            let cloud = root.appendingPathComponent(path)
+            let localDate = OPaths.modificationDate(local)
+            guard let cloudDate = OPaths.modificationDate(cloud) else {
+                if localDate != nil, let data = try? Data(contentsOf: local) { CloudMirror.shared.write(data, to: path) }
+                return
+            }
+            if let localDate, localDate.timeIntervalSince(cloudDate) >= -1 {
+                if localDate.timeIntervalSince(cloudDate) > 1, let data = try? Data(contentsOf: local) {
+                    CloudMirror.shared.write(data, to: path)
+                }
+                return
+            }
+            guard OPaths.isReadable(cloud), let text = try? String(contentsOf: cloud, encoding: .utf8) else { return }
+            DispatchQueue.main.async { apply(text) }
+        }
+    }
+
+    /// Yerel yazım ioQueue'da, iCloud yazımı yansıma kuyruğunda.
+    public func save(_ text: String) {
+        let data = Data(text.utf8)
+        let folder = self.folder, file = self.file, path = cloudPath
+        ioQueue.async {
+            try? data.write(to: OPaths.localDir(folder).appendingPathComponent(file), options: .atomic)
+            CloudMirror.shared.write(data, to: path)
+        }
+    }
+}
+
 /// Ana thread üzerinde basit erteleyici: art arda gelen kayıt isteklerini tek yazıma indirger.
 public final class Debouncer {
     private var work: DispatchWorkItem?

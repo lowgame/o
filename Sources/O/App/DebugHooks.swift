@@ -36,6 +36,8 @@ enum DebugHooks {
             PomoStore.shared.toggle()
         case "pomoreset":
             PomoStore.shared.reset()
+        case "notocheck":
+            notoCheck(to: argument)
         case "status":
             snapshotStatus(to: argument)
         case "theme":
@@ -112,6 +114,35 @@ enum DebugHooks {
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+
+    /// noto → writo aktarımını uçtan uca dener; sonra test notunu siler ve noto'nun eski metnini geri koyar.
+    private static func notoCheck(to path: String) {
+        let noto = NotoStore.shared
+        let writo = WritoStore.shared
+        let saved = noto.text
+        let before = Set(writo.metas.map(\.id))
+        noto.update("o aktarım testi\n\nikinci satır")
+        noto.sendToWrito()
+        let created = writo.metas.filter { !before.contains($0.id) }
+        var lines = [
+            "yeni writo notu: \(created.count)",
+            "başlık: \(created.first?.title ?? "-")",
+            "içerik: \(created.first.map { writo.content(of: $0.id).debugDescription } ?? "-")",
+            "seçili not yeni not mu: \(writo.selectedID == created.first?.id)",
+            "noto boşaldı mı: \(noto.text.isEmpty) (kelime \(noto.words))"
+        ]
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            MainActor.assumeIsolated {
+                if let id = created.first?.id {
+                    lines.append("diskteki dosya: \(writo.metas.first { $0.id == id }?.filename ?? "-")")
+                    writo.discardForever(id)
+                }
+                noto.update(saved)
+                lines.append("noto geri yüklendi: \(noto.text == saved)")
+                try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+            }
+        }
     }
 
     private static func findTextView(in view: NSView?) -> NSTextView? {

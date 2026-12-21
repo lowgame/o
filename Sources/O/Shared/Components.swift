@@ -93,11 +93,13 @@ struct RingDotButton: View {
 enum HUDKind: Equatable {
     case copied
     case saved
+    case sent
 
     var text: String {
         switch self {
         case .copied: return "copied"
         case .saved: return "saved to icloud"
+        case .sent: return "sent to writo"
         }
     }
 }
@@ -114,6 +116,8 @@ struct HUDOverlay: View {
                     Text("✓").font(Typeface.mono(30, .bold))
                 case .saved:
                     Image(systemName: "icloud.fill").font(.system(size: 30, weight: .semibold))
+                case .sent:
+                    Text("→").font(Typeface.mono(30, .bold))
                 }
                 Text(kind.text).font(Typeface.mono(14, .semibold))
             }

@@ -195,6 +195,26 @@ final class CloudMirrorTests: XCTestCase {
         XCTAssertEqual(file.load(), ["yerel"], "yerel dosya, store uygulayana kadar değişmez")
     }
 
+    func testTextFileMirrorsAndPullsNewerCloudCopy() throws {
+        let file = TextFile(folder: "noto", file: "noto.md")
+        XCTAssertNil(file.load())
+        file.save("tek sayfa")
+        ioQueue.sync {}
+        XCTAssertTrue(CloudMirror.shared.wait(timeout: 2))
+        XCTAssertEqual(file.load(), "tek sayfa")
+        let cloudFile = cloud.appendingPathComponent("noto/noto.md")
+        XCTAssertEqual(try String(contentsOf: cloudFile, encoding: .utf8), "tek sayfa")
+
+        try "diğer Mac".write(to: cloudFile, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: cloudFile.path)
+        let pulled = expectation(description: "pull")
+        file.pullFromCloud { text in
+            XCTAssertEqual(text, "diğer Mac")
+            pulled.fulfill()
+        }
+        wait(for: [pulled], timeout: 3)
+    }
+
     func testNoteVaultScanPullsNewerCloudNotesAndPushesLocalOnes() throws {
         let local = root.appendingPathComponent("local/Writo")
         try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)

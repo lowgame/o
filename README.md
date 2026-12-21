@@ -2,7 +2,7 @@
 
 # O
 
-### clippo · doto · pomo · writo in one native menu bar app
+### clippo · doto · pomo · noto · writo in one native menu bar app
 
 [![Download DMG](https://img.shields.io/badge/Download-o.dmg-black?style=for-the-badge&logo=apple)](https://github.com/lowgame/o/releases/latest)
 [![macOS 14+](https://img.shields.io/badge/macOS-14.0%2B-black?style=flat-square&logo=apple)](https://github.com/lowgame/o)
@@ -23,16 +23,17 @@
 
 ## What is `o`?
 
-**`o`** is the whole **Family O** suite in **one native app**: [**clippo**](https://github.com/lowgame/clippo), [**doto**](https://github.com/lowgame/doto), [**pomo**](https://github.com/lowgame/pomo) and [**writo**](https://github.com/lowgame/writo) now live inside a single process with a single `○` in the menu bar.
+**`o`** is the whole **Family O** suite in **one native app**: [**clippo**](https://github.com/lowgame/clippo), [**doto**](https://github.com/lowgame/doto), [**pomo**](https://github.com/lowgame/pomo), **noto** and [**writo**](https://github.com/lowgame/writo) live inside a single process with a single `○` in the menu bar.
 
 | Module | Focus | Where |
 | :--- | :--- | :--- |
 | **clippo** | Clipboard history (50 items, password managers ignored) | Hub tab `⌘1` |
 | **doto** | Daily todos, repeat/due tasks, history, tabbed scratch notes | Hub tab `⌘2` |
 | **pomo** | 25/5 focus timer, live time in the menu bar, day history | Hub tab `⌘3`, global `⌥⌘P` |
-| **writo** | Markdown writing studio with typewriter mode | Its own window, `⌘4` |
+| **noto** | One quick page in the menu bar; `⌘↩` turns it into a new writo note | Hub tab `⌘4` |
+| **writo** | Markdown writing studio with typewriter mode | Its own window, `⌘5` |
 
-Your existing data is used as is: `~/Library/Application Support/{clippo,doto,pomo,Writo}` and the matching iCloud Drive folders.
+Your existing data is used as is: `~/Library/Application Support/{clippo,doto,pomo,noto,Writo}` and the matching iCloud Drive folders (noto is a plain `noto/noto.md`).
 
 ---
 
@@ -58,13 +59,14 @@ Your existing data is used as is: `~/Library/Application Support/{clippo,doto,po
 
 | Shortcut | Action | Scope |
 | :--- | :--- | :--- |
-| `⌘1` `⌘2` `⌘3` | clippo · doto · pomo | Hub |
-| `⌘4` | Open writo | Hub |
+| `⌘1` `⌘2` `⌘3` `⌘4` | clippo · doto · pomo · noto | Hub |
+| `⌘5` | Open writo | Hub |
 | `⌘S` | Save everything to iCloud Drive | Hub, writo |
 | `⌘,` | Settings menu (theme, pin panel, launch at login) | Hub |
 | `esc` | Clear search / close the panel | Hub |
 | `↑` `↓` `return`, `1`–`9` | Browse, copy | clippo |
 | `space` `1` `2` `⌘R` `H` | Start/pause, focus, rest, reset, history | pomo |
+| `⌘↩` | Send the page to writo as a new note | noto |
 | `⌥⌘P` | Start / pause pomo from anywhere | Global |
 | `⌘N` `⌘F` `⌘B` `⌘T` | New note, search, sidebar, typewriter mode | writo |
 | `⌘⌫` `⌥⌘Z` `⇧⌘L` `⇧⌘⌫` | Archive, undo archive, archive view, delete forever | writo |
@@ -93,9 +95,9 @@ swift test                       # logic tests (OKit)
 ## Architecture
 
 - **Platform:** macOS 14.0+ · Swift 5.10 package · zero dependencies
-- `Sources/OKit` — pure logic, no UI: data models (same JSON/Markdown formats as the old apps), search, slugs, `JSONFile`, `CloudMirror` (serial iCloud queue with a journal for moves/deletes), `NoteVault`
+- `Sources/OKit` — pure logic, no UI: data models (same JSON/Markdown formats as the old apps), search, slugs, `JSONFile`, `TextFile`, `CloudMirror` (serial iCloud queue with a journal for moves/deletes), `NoteVault`
 - `Sources/O/App` — menu bar item, hub panel, main menu, Carbon global hotkey
-- `Sources/O/{Clippo,Doto,Pomo,Writo}` — one `@Observable` store and its views per module
+- `Sources/O/{Clippo,Doto,Pomo,Noto,Writo}` — one `@Observable` store and its views per module
 - Development hooks (`DebugHooks.swift`) are inert unless `defaults write com.family-o.hub o.debug -bool true`
 
 ---

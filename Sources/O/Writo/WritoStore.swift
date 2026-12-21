@@ -63,6 +63,8 @@ final class WritoStore {
     @ObservationIgnored private let highlightDebouncer = Debouncer(delay: 0.15)
     @ObservationIgnored private var hudTask: DispatchWorkItem?
     @ObservationIgnored private var loadStarted = false
+    /// writo henüz yüklenmemişken gelen dış notlar (ör. noto'dan); yükleme bitince eklenir.
+    @ObservationIgnored private var pendingImports: [String] = []
 
     private init() {}
 
@@ -100,6 +102,9 @@ final class WritoStore {
         isLoaded = true
         refilter()
         select(filtered.first?.id)
+        let imports = pendingImports
+        pendingImports.removeAll()
+        for content in imports { createNote(content: content) }
     }
 
     /// iCloud'daki daha yeni sürümleri alır, yereli buluta yollar. Düzenlenmekte olan not ezilmez.
@@ -207,11 +212,21 @@ final class WritoStore {
 
     // MARK: Notlar
 
-    func createNote(title: String? = nil) {
+    /// Başka bir modülden (noto) gelen metni yeni not yapar; writo yüklenmediyse yüklenince ekler.
+    func importNote(_ content: String) {
+        guard isLoaded else {
+            pendingImports.append(content)
+            load()
+            return
+        }
+        createNote(content: content)
+    }
+
+    func createNote(title: String? = nil, content initial: String? = nil) {
         flushActive()
         let id = UUID()
-        var content = ""
-        if let title, !title.isEmpty { content = "\(title)\n\n" }
+        var content = initial ?? ""
+        if content.isEmpty, let title, !title.isEmpty { content = "\(title)\n\n" }
         contents[id] = content
         counts[id] = (WritoText.charCount(content), WritoText.wordCount(content))
         let base = WritoText.slug(WritoText.title(of: content)) + ".md"

@@ -3,7 +3,8 @@ import Observation
 import SwiftUI
 
 enum HubTab: Int, CaseIterable, Identifiable {
-    case clippo, doto, pomo
+    // Ham değerler kalıcı (o.tab): yeni sekmeler sona eklenir.
+    case clippo, doto, pomo, noto
 
     var id: Int { rawValue }
 
@@ -12,6 +13,7 @@ enum HubTab: Int, CaseIterable, Identifiable {
         case .clippo: return "clippo"
         case .doto: return "doto"
         case .pomo: return "pomo"
+        case .noto: return "noto"
         }
     }
 
@@ -20,6 +22,7 @@ enum HubTab: Int, CaseIterable, Identifiable {
         case .clippo: return 440
         case .doto: return 480
         case .pomo: return 330
+        case .noto: return 440
         }
     }
 }
@@ -132,6 +135,7 @@ final class Hub: NSObject, NSWindowDelegate {
         ClipPreview.shared.hide()
         removeMonitors()
         DotoStore.shared.flush()
+        NotoStore.shared.flush()
         panel.orderOut(nil)
         hud = nil
     }
@@ -160,6 +164,7 @@ final class Hub: NSObject, NSWindowDelegate {
         ClippoStore.shared.flush(force: true)
         DotoStore.shared.flush(force: true)
         PomoStore.shared.flush(force: true)
+        NotoStore.shared.flush(force: true)
         WritoStore.shared.saveToCloud()
         if isOpen { flash(.saved) }
     }
@@ -278,7 +283,8 @@ final class Hub: NSObject, NSWindowDelegate {
             case "1": tab = .clippo; return true
             case "2": tab = .doto; return true
             case "3": tab = .pomo; return true
-            case "4":
+            case "4": tab = .noto; return true
+            case "5":
                 close()
                 WritoWindow.shared.show()
                 return true
@@ -303,6 +309,7 @@ final class Hub: NSObject, NSWindowDelegate {
         case .clippo: handled = ClippoActions.handle(event)
         case .doto: handled = DotoActions.handle(event)
         case .pomo: handled = isTyping ? false : PomoActions.handle(event)
+        case .noto: handled = NotoActions.handle(event)
         }
         if handled { return true }
 
@@ -388,7 +395,7 @@ enum HubMenu {
     static func entries() -> [MenuEntry] {
         let settings = Settings.shared
         return [
-            .action("writo'yu Aç", key: "4") { Hub.shared.close(); WritoWindow.shared.show() },
+            .action("writo'yu Aç", key: "5") { Hub.shared.close(); WritoWindow.shared.show() },
             .separator,
             .submenu("Tema", ThemeMode.allCases.map { mode in
                 MenuEntry.action(mode.title, checked: settings.theme == mode) { Settings.shared.theme = mode }

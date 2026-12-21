@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Panelin kökü: üstte sekmeler (clippo · doto · pomo · writo), altta etkin modül.
+/// Panelin kökü: üstte sekmeler (clippo · doto · pomo · noto · writo), altta etkin modül.
 struct HubView: View {
     let hub: Hub
     let settings: Settings
@@ -29,6 +29,7 @@ struct HubView: View {
         case .clippo: ClippoView(store: ClippoStore.shared, hub: hub)
         case .doto: DotoView(store: DotoStore.shared, hub: hub)
         case .pomo: PomoView(store: PomoStore.shared)
+        case .noto: NotoView(store: NotoStore.shared, hub: hub)
         }
     }
 }
@@ -44,7 +45,7 @@ private struct HubTabs: View {
                     withAnimation(Motion.spring) { hub.tab = tab }
                 }
             }
-            TabLabel(title: "writo", isActive: false, shortcut: "⌘4") {
+            TabLabel(title: "writo", isActive: false, shortcut: "⌘5") {
                 hub.close()
                 WritoWindow.shared.show()
             }

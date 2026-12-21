@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ClippoStore.shared.start()
         DotoStore.shared.start()
         PomoStore.shared.start()
+        NotoStore.shared.start()
         HotKey.shared.register()
         DebugHooks.install()
 
@@ -32,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ClippoStore.shared.flush(force: true)
         DotoStore.shared.flush(force: true)
         PomoStore.shared.flush(force: true)
+        NotoStore.shared.flush(force: true)
         WritoStore.shared.flushForTermination()
         ioQueue.sync {}
         // iCloud yansıması en iyi çabayla: takılıysa çıkışı en fazla 1,5 sn bekletir.
